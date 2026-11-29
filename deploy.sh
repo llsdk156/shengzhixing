@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 声之形 (ShengZhiXing) · 云端一条命令零干扰自动部署入口
-# 用法: curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/llsdk156/shengzhixing/main/deploy.sh | bash
+# 用法: curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/llsdk156/shengzhixing/main/deploy.sh | bash
 set -euo pipefail
 
 REPO="${SZX_GITHUB_REPO:-llsdk156/shengzhixing}"
@@ -40,9 +40,9 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
   fi
 else
   CANDIDATES=(
-    "https://ghfast.top/${RAW_URL}"
     "https://gh-proxy.com/${RAW_URL}"
-    "https://ghproxy.net/${RAW_URL}"
+    "https://hk.gh-proxy.com/${RAW_URL}"
+    "https://ghfast.top/${RAW_URL}"
     "${RAW_URL}"
   )
   for URL in "${CANDIDATES[@]}"; do

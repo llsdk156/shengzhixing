@@ -8,7 +8,7 @@
 > 采用独立目录 `/opt/shengzhixing` + 免 Nginx 单进程双端口服务（`8088` HTTP + `8443` HTTPS），绝不干扰服务器原有 80 端口项目。
 
 ```bash
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/llsdk156/shengzhixing/main/deploy.sh | bash
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/llsdk156/shengzhixing/main/deploy.sh | bash
 ```
 
 *(如直连 GitHub 畅通，也可使用：)*
