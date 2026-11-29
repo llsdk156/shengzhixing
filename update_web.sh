@@ -62,12 +62,19 @@ echo "[4/4] 更新守护进程配置并重启 shengzhixing（不动 80 端口原
 cp "$APP_DIR/deploy/shengzhixing.service" /etc/systemd/system/shengzhixing.service
 systemctl daemon-reload
 systemctl restart shengzhixing
-sleep 4
+
+echo "      等待后端加载模型并监听 8088 / 8443 端口..."
+for i in $(seq 1 25); do
+  if curl -fsS http://127.0.0.1:8088/api/health >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
 
 echo "============================================================"
-echo -n "  - HTTP  8088: "; curl -fsS http://127.0.0.1:8088/api/health; echo ""
-echo -n "  - HTTPS 8443: "; curl -fsSk https://127.0.0.1:8443/api/health; echo ""
-echo -n "  - Brotli检验: "; curl -fsSI -H "Accept-Encoding: br" http://127.0.0.1:8088/main.dart.js | grep -iE "content-encoding|content-length|cache-control" | tr '\r\n' ' '; echo ""
+echo -n "  - HTTP  8088: "; curl -fsS http://127.0.0.1:8088/api/health || echo "仍在启动中"; echo ""
+echo -n "  - HTTPS 8443: "; curl -fsSk https://127.0.0.1:8443/api/health || echo "仍在启动中"; echo ""
+echo -n "  - Brotli检验: "; curl -fsSI -H "Accept-Encoding: br" http://127.0.0.1:8088/main.dart.js | grep -iE "content-encoding|content-length|cache-control" | tr '\r\n' ' ' || true; echo ""
 curl -sS --max-time 4 -o /dev/null -w "  - 原有 80 端口项目复检: HTTP %{http_code} (完好无损!)\n" http://127.0.0.1/ || true
 echo "============================================================"
 echo " 升级完成！请按 Ctrl+F5 刷新浏览器体验："
