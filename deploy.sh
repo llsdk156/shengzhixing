@@ -4,7 +4,7 @@
 set -euo pipefail
 
 REPO="${SZX_GITHUB_REPO:-llsdk156/shengzhixing}"
-TAG="${SZX_RELEASE_TAG:-v1.0.0}"
+TAG="${SZX_RELEASE_TAG:-v1.0.1}"
 ASSET="shengzhixing_oneclick_ecs.run"
 RAW_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
 TMP_RUN="/tmp/${ASSET}"

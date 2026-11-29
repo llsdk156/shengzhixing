@@ -1,19 +1,6 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
-  <!--
-    If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
-
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
-  -->
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
@@ -21,33 +8,157 @@
   <meta name="description" content="声之形 — 听障人群全双工手语沟通、逐势学习、权威教学与 3D 互动社区">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 
-  <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="声之形">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
-
-  <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
   <title>声之形</title>
   <link rel="manifest" href="manifest.json">
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #F7F6F2;
+      font-family: "PingFang SC", "MiSans", "Microsoft YaHei", sans-serif;
+      color: #18181B;
+      overflow: hidden;
+    }
+    #szx-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #F7F6F2;
+      padding: 24px;
+      box-sizing: border-box;
+      transition: opacity 0.28s ease;
+    }
+    #szx-splash.szx-hide {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .szx-card {
+      width: 100%;
+      max-width: 340px;
+      background: #FFFFFF;
+      border: 1px solid #E6E3DB;
+      border-radius: 16px;
+      padding: 28px 24px 24px;
+      text-align: center;
+      box-shadow: 0 2px 12px rgba(24, 24, 27, 0.04);
+    }
+    .szx-mark {
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 14px;
+      border-radius: 14px;
+      background: #E3F0EC;
+      color: #1F6E5C;
+      font-size: 22px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      letter-spacing: -0.5px;
+    }
+    .szx-title {
+      font-size: 20px;
+      font-weight: 700;
+      color: #18181B;
+      margin: 0 0 6px;
+      letter-spacing: 0.5px;
+    }
+    .szx-sub {
+      font-size: 13px;
+      color: #5E5C57;
+      margin: 0 0 20px;
+      line-height: 1.5;
+    }
+    .szx-bar-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: #F1EFE9;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .szx-bar-fill {
+      height: 100%;
+      width: 14%;
+      border-radius: 999px;
+      background: #1F6E5C;
+      transition: width 0.35s ease;
+    }
+    .szx-status {
+      font-size: 12px;
+      color: #7B7870;
+      min-height: 18px;
+    }
+  </style>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
+  <div id="szx-splash" role="status" aria-live="polite">
+    <div class="szx-card">
+      <div class="szx-mark">声</div>
+      <h1 class="szx-title">声之形</h1>
+      <p class="szx-sub">双向无障碍手语沟通与 315 词 AI 主播</p>
+      <div class="szx-bar-track"><div class="szx-bar-fill" id="szx-bar"></div></div>
+      <div class="szx-status" id="szx-status">正在加载核心引擎（首次约 10~20 秒，加载后本地缓存秒开）</div>
+    </div>
+  </div>
 
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
   <script>
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.getRegistrations().then(function(regs) {
-        regs.forEach(function(r) { r.unregister(); });
-      }).catch(function() {});
-    }
+    (function () {
+      var bar = document.getElementById('szx-bar');
+      var status = document.getElementById('szx-status');
+      var splash = document.getElementById('szx-splash');
+      var pct = 14;
+      var timer = setInterval(function () {
+        if (pct < 74) {
+          pct += Math.max(1, Math.round((74 - pct) * 0.08));
+          if (bar) bar.style.width = pct + '%';
+        }
+      }, 650);
+
+      window.__szxSetProgress = function (nextPct, text) {
+        pct = Math.max(pct, nextPct);
+        if (bar) bar.style.width = pct + '%';
+        if (status && text) status.textContent = text;
+      };
+
+      window.__szxHideSplash = function () {
+        clearInterval(timer);
+        if (bar) bar.style.width = '100%';
+        if (!splash) return;
+        splash.classList.add('szx-hide');
+        setTimeout(function () {
+          if (splash && splash.parentNode) splash.parentNode.removeChild(splash);
+        }, 320);
+      };
+
+      // 兜底：一旦 Flutter 渲染出首帧节点即刻淡出开屏页
+      var observer = new MutationObserver(function () {
+        if (document.querySelector('flutter-view, flt-glass-pane')) {
+          setTimeout(window.__szxHideSplash, 120);
+          observer.disconnect();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(function (regs) {
+          regs.forEach(function (r) { r.unregister(); });
+        }).catch(function () {});
+      }
+    })();
   </script>
   <script src="audio_vad_recorder.js"></script>
   <script src="flutter_bootstrap.js" async></script>

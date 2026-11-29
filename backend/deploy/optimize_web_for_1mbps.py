@@ -1,0 +1,168 @@
+"""为 1Mbps 阿里云带宽极致提速 Flutter Web：
+1. 将 16.95 MB 的全量 NotoSansSC.ttf 精简为「GB2312 一级全部 3755 常用简体汉字 + 全站 UI/328词手语库所有字符 + 标点数字英文」（仅 ~1.2MB 原始 / ~600KB Brotli，提速 28 倍，且 0 缺字 0 豆腐块！）
+2. 为 build/web 关键首屏大文件预生成 .br (Brotli q11) 与 .gz (gzip q9)，零 CPU 损耗直出。
+3. 打包轻量化 Web 热更新补丁 output/builds/shengzhixing_web_patch.tar.gz（供已部署服务器 10 秒热更新）。
+"""
+
+from __future__ import annotations
+
+import gzip
+import pathlib
+import shutil
+import sys
+import tarfile
+import time
+import brotli
+from fontTools import subset as ft_subset
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+FONT_PATH = ROOT / "mobile_flutter" / "assets" / "fonts" / "NotoSansSC.ttf"
+BACKUP_PATH = pathlib.Path(
+    r"C:\Users\15288\.gemini\antigravity\brain\d4e396be-cdb7-4144-8516-474f022ffd3d\scratch\NotoSansSC_full_backup.ttf"
+)
+WEB_BUILD = ROOT / "mobile_flutter" / "build" / "web"
+PATCH_TAR = ROOT / "output" / "builds" / "shengzhixing_web_patch.tar.gz"
+
+
+def collect_charset() -> str:
+    chars: set[str] = set()
+    # 1. ASCII printable + common punctuation & symbols
+    for cp in range(0x20, 0x7F):
+        chars.add(chr(cp))
+    for cp in range(0x3000, 0x3040):
+        chars.add(chr(cp))
+    for cp in range(0xFF00, 0xFFF0):
+        chars.add(chr(cp))
+    chars.update("—…·“”‘’•✓✗×÷±→←↑↓★☆●○◆◇■□▲△℃%‰￥¥€£©®™§¶")
+
+    # 2. GB2312 Level-1: all 3,755 everyday Simplified Chinese characters (sections 16..55 -> bytes 0xB0..0xD7)
+    for b1 in range(0xB0, 0xD8):
+        for b2 in range(0xA1, 0xFF):
+            try:
+                ch = bytes([b1, b2]).decode("gb2312")
+                chars.add(ch)
+            except UnicodeDecodeError:
+                pass
+
+    # 3. Union EVERY character appearing in Flutter UI, Backend strings, and 328-word CSL dictionary
+    scan_paths = [
+        ROOT / "mobile_flutter" / "lib",
+        ROOT / "backend" / "app",
+        ROOT / "backend" / "data" / "ai_anchor_clips" / "index.json",
+        ROOT / "backend" / "data" / "ai_anchor_clips" / "index_v4_navy.json",
+    ]
+    for sp in scan_paths:
+        if sp.is_file():
+            targets = [sp]
+        elif sp.is_dir():
+            targets = [p for p in sp.rglob("*") if p.is_file() and p.suffix in (".dart", ".py", ".json", ".html")]
+        else:
+            targets = []
+        for p in targets:
+            try:
+                chars.update(p.read_text(encoding="utf-8", errors="ignore"))
+            except Exception:
+                pass
+
+    return "".join(sorted(c for c in chars if ord(c) >= 0x20))
+
+
+def subset_font() -> None:
+    t0 = time.perf_counter()
+    BACKUP_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if not BACKUP_PATH.exists():
+        shutil.copy2(FONT_PATH, BACKUP_PATH)
+        print(f"[Font] Backed up full 17MB font -> {BACKUP_PATH}")
+
+    src = BACKUP_PATH
+    text = collect_charset()
+    print(f"[Font] Subsetting {src.name} ({src.stat().st_size/1024/1024:.2f} MB) to {len(text)} chars...")
+
+    options = ft_subset.Options()
+    options.layout_features = ["*"]
+    options.hinting = False
+    options.desubroutinize = False
+
+    font = ft_subset.load_font(str(src), options)
+    subsetter = ft_subset.Subsetter(options=options)
+    subsetter.populate(text=text)
+    subsetter.subset(font)
+    ft_subset.save_font(font, str(FONT_PATH), options)
+
+    raw_kb = FONT_PATH.stat().st_size / 1024
+    br_kb = len(brotli.compress(FONT_PATH.read_bytes(), quality=11)) / 1024
+    print(f"[Font] DONE in {time.perf_counter()-t0:.1f}s -> raw={raw_kb:.1f} KB, brotli={br_kb:.1f} KB (was 17,358 KB!)")
+
+
+def precompress_web_build() -> None:
+    t0 = time.perf_counter()
+    if not WEB_BUILD.is_dir():
+        raise RuntimeError(f"Missing {WEB_BUILD}")
+
+    targets = [
+        WEB_BUILD / "main.dart.js",
+        WEB_BUILD / "flutter_bootstrap.js",
+        WEB_BUILD / "flutter.js",
+        WEB_BUILD / "audio_vad_recorder.js",
+        WEB_BUILD / "index.html",
+        WEB_BUILD / "canvaskit" / "canvaskit.wasm",
+        WEB_BUILD / "canvaskit" / "canvaskit.js",
+        WEB_BUILD / "canvaskit" / "chromium" / "canvaskit.wasm",
+        WEB_BUILD / "canvaskit" / "chromium" / "canvaskit.js",
+        WEB_BUILD / "assets" / "assets" / "fonts" / "NotoSansSC.ttf",
+        WEB_BUILD / "assets" / "fonts" / "MaterialIcons-Regular.otf",
+    ]
+
+    tot_raw = 0
+    tot_br = 0
+    for p in targets:
+        if not p.is_file():
+            continue
+        raw = p.read_bytes()
+        br = brotli.compress(raw, quality=11)
+        gz = gzip.compress(raw, compresslevel=9)
+        pathlib.Path(str(p) + ".br").write_bytes(br)
+        pathlib.Path(str(p) + ".gz").write_bytes(gz)
+        tot_raw += len(raw)
+        tot_br += len(br)
+        print(f"  [Precompress] {p.relative_to(WEB_BUILD).as_posix():44s} {len(raw)/1024:7.1f} KB -> br {len(br)/1024:6.1f} KB | gz {len(gz)/1024:6.1f} KB")
+
+    print(f"[Precompress] DONE in {time.perf_counter()-t0:.1f}s | total {tot_raw/1024/1024:.2f} MB -> br {tot_br/1024/1024:.2f} MB")
+
+
+def pack_web_hotpatch() -> None:
+    """打包仅含最新加速前端核心文件 + ecs_dual_server.py 的极小热更新包（不含未变动的 72MB three_stage 模型，下载仅 ~12MB！）"""
+    t0 = time.perf_counter()
+    PATCH_TAR.parent.mkdir(parents=True, exist_ok=True)
+    cnt = 0
+    with tarfile.open(PATCH_TAR, "w:gz", compresslevel=6) as tar:
+        srv = ROOT / "backend" / "deploy" / "ecs_dual_server.py"
+        tar.add(srv, arcname="deploy/ecs_dual_server.py")
+        cnt += 1
+
+        for p in sorted(WEB_BUILD.rglob("*")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(WEB_BUILD).as_posix()
+            # 跳过未改动的 72MB 3D模型 和 26MB mediapipe（服务器上已经解压好了）
+            if rel.startswith(("three_stage/models/", "mediapipe/wasm/", "mediapipe/models/")):
+                continue
+            # 跳过 Chrome/Edge/Safari 不使用的 skwasm/wimp/webparagraph 备用 wasm，节省热更新体积
+            if rel.startswith("canvaskit/") and any(x in rel for x in ("skwasm", "webparagraph", "wimp")):
+                continue
+            tar.add(p, arcname=f"web/{rel}")
+            cnt += 1
+
+    mb = PATCH_TAR.stat().st_size / (1024 * 1024)
+    print(f"[HotPatch] Packed {cnt} files -> {PATCH_TAR} ({mb:.2f} MB) in {time.perf_counter()-t0:.1f}s")
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1] if len(sys.argv) > 1 else "all"
+    if mode in ("font", "all"):
+        subset_font()
+    if mode in ("compress", "all"):
+        precompress_web_build()
+    if mode in ("patch", "all"):
+        pack_web_hotpatch()

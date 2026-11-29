@@ -20,6 +20,11 @@ curl -fsSL https://raw.githubusercontent.com/llsdk156/shengzhixing/main/deploy.s
 - HTTP 访问：`http://<服务器IP>:8088/`
 - HTTPS 访问（手机开启摄像头识别手语 + 麦克风收音）：`https://<服务器IP>:8443/`
 
+### 已部署服务器 10 秒热更新前端（不动 80 端口与原有数据）
+```bash
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/llsdk156/shengzhixing/main/update_web.sh | bash
+```
+
 ## 工程目录
 - `backend/` — FastAPI + SQLAlchemy + WebSocket + 本地 `faster-whisper` 语音识别 + Edge Neural AI 语音播报 + V10 连贯手语视频队列/合成引擎 + `backend/deploy/` 零干扰云部署脚本。
 - `mobile_flutter/` — Flutter Web/Android/iOS 客户端（55/45 双边沟通、无闪烁三层 `<canvas>` AI 主播舞台、学习实验室、AI 情景对话、3D 手势回合对战、无障碍社区圈子）。
