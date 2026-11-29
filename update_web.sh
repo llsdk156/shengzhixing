@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# 声之形 · 10 秒前端极速热更新脚本（仅更新 /opt/shengzhixing/web 与双端口预压缩服务端，绝不动 80 端口与原有项目！）
+# 声之形 · 在线热更新脚本（升级前端逐句排队播放 + 抗噪队列 VAD + 阿里通义 SenseVoiceSmall 高精度中文语音识别）
+# 严格承诺：只更新 /opt/shengzhixing 并重启 shengzhixing 服务，绝不触碰原有 80 端口项目！
 set -euo pipefail
 
 APP_DIR="/opt/shengzhixing"
 REPO="${SZX_GITHUB_REPO:-llsdk156/shengzhixing}"
-TAG="${SZX_RELEASE_TAG:-v1.0.1}"
+TAG="${SZX_RELEASE_TAG:-v1.0.2}"
 ASSET="shengzhixing_web_patch.tar.gz"
 RAW_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
 TMP_TAR="/tmp/${ASSET}"
@@ -20,8 +21,8 @@ if [ ! -d "$APP_DIR/backend" ]; then
 fi
 
 echo "============================================================"
-echo " 声之形 · 1Mbps 极速加速热更新 (本地 CanvasKit + 精简字体 + Brotli)"
-echo " 承诺：只重启 shengzhixing 服务，绝不触碰 80 端口原项目！"
+echo " 声之形 · v1.0.2 极速热更新（逐句排队不中断 + 高精度中文语音识别）"
+echo " 承诺：只更新 /opt/shengzhixing，绝不触碰原有 80 端口项目！"
 echo "============================================================"
 
 CANDIDATES=(
@@ -32,11 +33,11 @@ CANDIDATES=(
 
 OK=0
 for URL in "${CANDIDATES[@]}"; do
-  echo "[下载] $URL"
+  echo "[1/4] 下载热更新包: $URL"
   if curl -fL --connect-timeout 15 --retry 2 --progress-bar -o "$TMP_TAR" "$URL"; then
     if tar -tzf "$TMP_TAR" >/dev/null 2>&1; then
       OK=1
-      echo "[校验] 热更新包完好 ($(du -h "$TMP_TAR" | cut -f1))"
+      echo "      校验通过 ($(du -h "$TMP_TAR" | cut -f1))"
       break
     fi
     rm -f "$TMP_TAR"
@@ -51,8 +52,17 @@ fi
 tar -xzf "$TMP_TAR" -C "$APP_DIR"
 rm -f "$TMP_TAR"
 
+echo "[2/4] 安装 sherpa-onnx 高精度中文语音引擎（纯 CPU，~12MB）..."
+"$APP_DIR/venv/bin/pip" install "sherpa-onnx>=1.10.0" -i https://pypi.tuna.tsinghua.edu.cn/simple -q
+
+echo "[3/4] 预下载阿里通义 SenseVoiceSmall int8 中文普通话模型（155MB，仅首次下载一次）..."
+"$APP_DIR/venv/bin/python" -c "import sys; sys.path.insert(0, '$APP_DIR/backend'); from app.services.asr_service import local_asr_service; ok = local_asr_service.ensure_sensevoice_files(True); print('      SenseVoiceSmall 模型就绪:', ok)"
+
+echo "[4/4] 更新守护进程配置并重启 shengzhixing（不动 80 端口原项目）..."
+cp "$APP_DIR/deploy/shengzhixing.service" /etc/systemd/system/shengzhixing.service
+systemctl daemon-reload
 systemctl restart shengzhixing
-sleep 3
+sleep 4
 
 echo "============================================================"
 echo -n "  - HTTP  8088: "; curl -fsS http://127.0.0.1:8088/api/health; echo ""
@@ -60,7 +70,7 @@ echo -n "  - HTTPS 8443: "; curl -fsSk https://127.0.0.1:8443/api/health; echo "
 echo -n "  - Brotli检验: "; curl -fsSI -H "Accept-Encoding: br" http://127.0.0.1:8088/main.dart.js | grep -iE "content-encoding|content-length|cache-control" | tr '\r\n' ' '; echo ""
 curl -sS --max-time 4 -o /dev/null -w "  - 原有 80 端口项目复检: HTTP %{http_code} (完好无损!)\n" http://127.0.0.1/ || true
 echo "============================================================"
-echo " 极速热更新完成！请直接刷新浏览器访问："
-echo "   http://47.99.46.37:8088/"
+echo " 升级完成！请按 Ctrl+F5 刷新浏览器体验："
 echo "   https://47.99.46.37:8443/"
+echo "   http://47.99.46.37:8088/"
 echo "============================================================"

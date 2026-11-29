@@ -23,6 +23,17 @@ import '../avatar/avatar_customizer_sheet.dart';
 ///   支持随时「重播」、开启「循环」与调速，无黑边、绝不弹出手机浏览器视频控制条；
 /// - 下半屏 45%：60fps 离线 MediaPipe 42 关节点前置连续多词手势识别，直接忠实输出识别结果（零套话前缀），
 ///   支持退格/清空/候选词纠偏及「确认并播报」防回声保护。
+class _QueuedHearingSentence {
+  final String text;
+  List<Map<String, dynamic>> glossSeq = const [];
+  List<Map<String, dynamic>> clipQueue = const [];
+  bool ready = false;
+  bool failed = false;
+  Future<void>? _loader;
+
+  _QueuedHearingSentence(this.text);
+}
+
 class LiveCommPage extends StatefulWidget {
   const LiveCommPage({super.key});
 
@@ -41,11 +52,14 @@ class _LiveCommPageState extends State<LiveCommPage> {
   StreamSubscription? _wsSub;
   StreamSubscription? _engineEventSub;
 
-  // 上半屏：听人语音 -> 2D 真人手语数字人（默认静默待机，采用 <40ms 极速微片段队列零编码等待起播！）
+  // 上半屏：听人语音 -> 2D 真人手语数字人（严格 FIFO 逐句排队演示：正在比划时绝不中断，新收到的句子先保留排队！）
   String _hearingTranscript = '';
   List<Map<String, dynamic>> _currentGlossSeq = [];
   List<Map<String, dynamic>> _activeClipQueue = [];
   List<Map<String, dynamic>> _lastClipQueue = [];
+  final List<_QueuedHearingSentence> _pendingHearingQueue = [];
+  bool _isSigningSentence = false;
+  Timer? _nextSentenceTimer;
   int _replayToken = 0;
   bool _synthesizing = false;
   int _activeGlossIdx = -1;
@@ -87,11 +101,25 @@ class _LiveCommPageState extends State<LiveCommPage> {
 
   void _onDhPlaybackDone() {
     if (!mounted) return;
-    if (!_repeatSign) {
-      // 完整播毕后丝滑淡回林清待机呼吸态，同时保留 _lastClipQueue 随时 0ms「重播」
+    // 若待播队列里有新收到的句子，当前句完整比划完毕后自动停顿 320ms 再播放下一句（严守一句一句来）
+    if (_pendingHearingQueue.isNotEmpty) {
+      _nextSentenceTimer?.cancel();
       setState(() {
         _activeClipQueue = const [];
         _activeGlossIdx = -1;
+      });
+      _nextSentenceTimer = Timer(const Duration(milliseconds: 320), () {
+        if (!mounted) return;
+        _playNextQueuedSentence();
+      });
+      return;
+    }
+    if (!_repeatSign) {
+      // 完整播毕且队列清空 -> 丝滑淡回林清待机呼吸态，同时保留 _lastClipQueue 随时 0ms「重播」
+      setState(() {
+        _activeClipQueue = const [];
+        _activeGlossIdx = -1;
+        _isSigningSentence = false;
       });
     }
   }
@@ -349,46 +377,190 @@ class _LiveCommPageState extends State<LiveCommPage> {
     } catch (_) {}
   }
 
+  Future<void> _prefetchSentenceQueue(_QueuedHearingSentence item) {
+    item._loader ??= () async {
+      try {
+        final res = await _api.postJson('/api/digital-human/queue', {'text': item.text});
+        final seq = (res['gloss_sequence'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+        final rawQueue = (res['queue'] as List?)?.whereType<Map>().map((e) {
+              final m = Map<String, dynamic>.from(e);
+              final u = m['url']?.toString() ?? '';
+              if (u.isNotEmpty && !u.startsWith('http') && !u.startsWith('dh_static/')) {
+                m['url'] = '${ApiWsClient.baseUrl}$u';
+              }
+              return m;
+            }).toList() ??
+            const <Map<String, dynamic>>[];
+        item.glossSeq = seq;
+        item.clipQueue = rawQueue;
+        item.ready = true;
+      } catch (_) {
+        item.failed = true;
+      }
+    }();
+    return item._loader!;
+  }
+
+  Future<void> _startPreparedSentence(_QueuedHearingSentence item) async {
+    _nextSentenceTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        _isSigningSentence = true;
+        _hearingTranscript = item.text;
+        _synthesizing = !item.ready;
+      });
+    }
+    await _prefetchSentenceQueue(item);
+    if (!mounted) return;
+
+    if (item.clipQueue.isNotEmpty) {
+      setState(() {
+        _synthesizing = false;
+        _currentGlossSeq = item.glossSeq;
+        _activeGlossIdx = 0;
+        _lastClipQueue = item.clipQueue;
+        _activeClipQueue = item.clipQueue;
+        _replayToken += 1;
+      });
+    } else {
+      // 无可播片段（极罕见）：短暂展示字幕后自动推进下一句，避免队列卡死
+      setState(() {
+        _synthesizing = false;
+        _currentGlossSeq = item.glossSeq;
+        _activeClipQueue = const [];
+        _activeGlossIdx = -1;
+      });
+      if (_pendingHearingQueue.isNotEmpty) {
+        _nextSentenceTimer = Timer(const Duration(milliseconds: 800), () {
+          if (mounted) _playNextQueuedSentence();
+        });
+      } else {
+        setState(() => _isSigningSentence = false);
+      }
+    }
+  }
+
+  void _playNextQueuedSentence() {
+    if (_pendingHearingQueue.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _isSigningSentence = false;
+          _activeClipQueue = const [];
+          _activeGlossIdx = -1;
+        });
+      }
+      return;
+    }
+    final next = _pendingHearingQueue.removeAt(0);
+    if (mounted) setState(() {});
+    _startPreparedSentence(next);
+  }
+
   Future<void> _translateAndSignHearingSpeech(String text, {bool recordLog = true}) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
-    if (mounted) {
-      setState(() {
-        _hearingTranscript = trimmed;
-        _synthesizing = true;
-      });
-    }
+
     if (recordLog) {
       _conversationLog.insert(0, {'role': '对方语音', 'text': trimmed});
     }
-    try {
-      // 沟通页直走 <2ms 极速微片段流式队列（零服务端视频编码等待！28fps 轻快丝滑连贯起手）
-      final res = await _api.postJson('/api/digital-human/queue', {'text': trimmed});
-      final seq = (res['gloss_sequence'] as List?)?.cast<Map<String, dynamic>>() ?? [];
-      final rawQueue = (res['queue'] as List?)?.whereType<Map>().map((e) {
-            final m = Map<String, dynamic>.from(e);
-            final u = m['url']?.toString() ?? '';
-            if (u.isNotEmpty && !u.startsWith('http') && !u.startsWith('dh_static/')) {
-              m['url'] = '${ApiWsClient.baseUrl}$u';
-            }
-            return m;
-          }).toList() ??
-          const <Map<String, dynamic>>[];
 
+    final item = _QueuedHearingSentence(trimmed);
+    // 无论当前是否正在比划，立刻在后台预拉取该句的微片段队列（切下一句 0ms 等待！）
+    unawaited(_prefetchSentenceQueue(item));
+
+    if (_isSigningSentence || _activeClipQueue.isNotEmpty || _synthesizing) {
+      // 严守「一句一句来」：绝不中断林清正在演示的句子，先把新收到的话按顺序保留进待播队列！
       if (mounted) {
         setState(() {
-          _currentGlossSeq = seq;
-          _activeGlossIdx = 0;
-          if (rawQueue.isNotEmpty) {
-            _lastClipQueue = rawQueue;
-            _activeClipQueue = rawQueue;
-            _replayToken += 1;
+          if (_pendingHearingQueue.length >= 20) {
+            _pendingHearingQueue.removeAt(0);
           }
+          _pendingHearingQueue.add(item);
         });
       }
-    } catch (_) {
+      return;
+    }
+
+    await _startPreparedSentence(item);
+  }
+
+  Future<void> _showPendingQueueSheet() async {
+    setWebIframesInteractive(false);
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: AppColors.canvas,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (ctx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.lg),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text('待依次演示的语音队列', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                    ),
+                    if (_pendingHearingQueue.isNotEmpty)
+                      TextButton(
+                        onPressed: () {
+                          setState(() => _pendingHearingQueue.clear());
+                          Navigator.of(ctx).pop();
+                        },
+                        child: const Text('清空待播', style: TextStyle(color: AppColors.danger, fontSize: 12)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '正在演示：${_hearingTranscript.isEmpty ? "待机中" : _hearingTranscript}',
+                  style: const TextStyle(fontSize: 13, color: AppColors.accentInk, fontWeight: FontWeight.w500),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                if (_pendingHearingQueue.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Text('暂无排队中的下一句。', style: TextStyle(color: AppColors.inkSecondary)),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 260),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: _pendingHearingQueue.length,
+                      separatorBuilder: (_, __) => const Divider(height: 14),
+                      itemBuilder: (_, i) => Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.accentSoft,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '第 ${i + 1} 句',
+                              style: const TextStyle(fontSize: 11, color: AppColors.accentInk, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(_pendingHearingQueue[i].text, style: const TextStyle(fontSize: 14)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
     } finally {
-      if (mounted) setState(() => _synthesizing = false);
+      setWebIframesInteractive(true);
     }
   }
 
@@ -428,15 +600,17 @@ class _LiveCommPageState extends State<LiveCommPage> {
   }
 
   void _replayHearingSign() {
+    _nextSentenceTimer?.cancel();
     if (_lastClipQueue.isNotEmpty) {
       setState(() {
+        _isSigningSentence = true;
         _activeClipQueue = List<Map<String, dynamic>>.from(_lastClipQueue);
         _activeGlossIdx = 0;
         _replayToken += 1;
       });
       HapticsService.newHearingCaption();
     } else if (_hearingTranscript.isNotEmpty) {
-      _translateAndSignHearingSpeech(_hearingTranscript, recordLog: false);
+      _startPreparedSentence(_QueuedHearingSentence(_hearingTranscript));
       HapticsService.newHearingCaption();
     }
   }
@@ -776,6 +950,7 @@ class _LiveCommPageState extends State<LiveCommPage> {
 
   @override
   void dispose() {
+    _nextSentenceTimer?.cancel();
     if (kIsWeb) stopWebMicVad();
     _engineEventSub?.cancel();
     _wsSub?.cancel();
@@ -835,7 +1010,7 @@ class _LiveCommPageState extends State<LiveCommPage> {
                                   : '${ApiWsClient.baseUrl}/api/digital-human/idle.mp4',
                               clipQueue: _activeClipQueue,
                               playbackRate: _signSpeed,
-                              loop: _repeatSign,
+                              loop: _repeatSign && _pendingHearingQueue.isEmpty,
                               replayToken: _replayToken,
                               onClipIndexChanged: _onClipIndexChanged,
                               onPlaybackDone: _onDhPlaybackDone,
@@ -983,6 +1158,61 @@ class _LiveCommPageState extends State<LiveCommPage> {
                                           );
                                         }),
                                       ),
+                                    ),
+                                  ],
+                                  if (_pendingHearingQueue.isNotEmpty) ...[
+                                    const SizedBox(height: 6),
+                                    Row(
+                                      children: [
+                                        InkWell(
+                                          onTap: _showPendingQueueSheet,
+                                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: AppColors.accentSoft,
+                                              borderRadius: BorderRadius.circular(AppRadius.pill),
+                                            ),
+                                            child: Text(
+                                              '待播 ${_pendingHearingQueue.length} 句',
+                                              maxLines: 1,
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: AppColors.accentInk,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: InkWell(
+                                            onTap: _showPendingQueueSheet,
+                                            child: Text(
+                                              '下一句：${_pendingHearingQueue.first.text}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(fontSize: 11, color: AppColors.inkSecondary),
+                                            ),
+                                          ),
+                                        ),
+                                        InkWell(
+                                          onTap: _playNextQueuedSentence,
+                                          borderRadius: BorderRadius.circular(6),
+                                          child: const Padding(
+                                            padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                            child: Text(
+                                              '播下句',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: AppColors.accentInk,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ],
                                 ],

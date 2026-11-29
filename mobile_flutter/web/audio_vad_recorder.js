@@ -1,16 +1,17 @@
 /**
- * 声之形 · 本地纯浏览器 WebAudio 16kHz PCM VAD 收音模块（零谷歌依赖，全兼容小米/夸克/Edge/Chrome）
- * - 无声音时严格保持待机静默，不打扰数字人待机动画；
- * - 内置 450ms 前置环形预录缓存（绝不吞掉「你好」首音节）+ 自适应环境底噪门限；
- * - 检测到完整一句话并停顿 750ms 后，直接打包 16kHz 单声道 WAV 极速上传 `/api/live/asr`（本地 CPU faster-whisper），
- *   通过 `window.postMessage` 将完整文字实时回传 Flutter。
+ * 声之形 · 高精度 WebAudio 16kHz PCM VAD 连续排队收音模块（零丢句、抗底噪、全浏览器兼容）
+ * - 内置 FIFO `uploadQueue`（最多缓存 16 句待识别语音）：对方连续说第二句、第三句时绝不丢弃，严格按顺序逐句转写；
+ * - 内置 500ms 前置环形预录缓存（绝不吞首字）+ 去直流偏置 + 自动人声增益归一化 + 自适应环境底噪门限；
+ * - 检测到完整一句话并停顿 900ms 后，打包 16kHz 单声道 WAV 按序上传 `/api/live/asr`（SenseVoiceSmall 中文引擎），
+ *   再经 `window.postMessage` 按序交给 Flutter 逐句排队演示手语（绝不中断当前正在比划的句子）。
  */
 (function () {
   const TARGET_SR = 16000;
-  const PRE_ROLL_SAMPLES = Math.round(TARGET_SR * 0.45);
-  const MIN_SPEECH_SAMPLES = Math.round(TARGET_SR * 0.30);
-  const MAX_SPEECH_MS = 10000;
-  const SILENCE_END_MS = 760;
+  const PRE_ROLL_SAMPLES = Math.round(TARGET_SR * 0.50);
+  const MIN_SPEECH_SAMPLES = Math.round(TARGET_SR * 0.40);
+  const MAX_SPEECH_MS = 12000;
+  const SILENCE_END_MS = 900;
+  const MAX_UPLOAD_QUEUE = 16;
 
   let apiBase = '';
   let audioCtx = null;
@@ -25,11 +26,15 @@
   let speechStartAt = 0;
   let lastVoiceAt = 0;
   let loudBlocks = 0;
-  let noiseFloor = 0.009;
+  let peakInUtterance = 0;
+  let noiseFloor = 0.010;
   let preRoll = new Float32Array(0);
   let speechChunks = [];
   let speechSampleCount = 0;
-  let inFlight = false;
+
+  // FIFO 待上传识别队列：彻底解决连续说话时第二句被丢弃的问题！
+  const uploadQueue = [];
+  let uploading = false;
 
   function emitState(state, message) {
     try {
@@ -68,7 +73,26 @@
     return out;
   }
 
-  function encodeWav16k(chunks, totalSamples) {
+  function encodeWav16kNormalized(chunks, totalSamples) {
+    // 合并 + 去直流偏置 + 温和峰值归一化（让轻声/远距普通话更清晰）
+    const mono = new Float32Array(totalSamples);
+    let pos = 0;
+    let sum = 0;
+    for (let c = 0; c < chunks.length; c++) {
+      const ch = chunks[c];
+      mono.set(ch, pos);
+      for (let i = 0; i < ch.length; i++) sum += ch[i];
+      pos += ch.length;
+    }
+    const mean = totalSamples > 0 ? sum / totalSamples : 0;
+    let peak = 0;
+    for (let i = 0; i < totalSamples; i++) {
+      mono[i] -= mean;
+      const a = Math.abs(mono[i]);
+      if (a > peak) peak = a;
+    }
+    const gain = peak > 0.01 && peak < 0.72 ? Math.min(5.0, 0.78 / peak) : 1.0;
+
     const buffer = new ArrayBuffer(44 + totalSamples * 2);
     const view = new DataView(buffer);
     function writeStr(off, s) {
@@ -79,8 +103,8 @@
     writeStr(8, 'WAVE');
     writeStr(12, 'fmt ');
     view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true); // PCM
-    view.setUint16(22, 1, true); // mono
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
     view.setUint32(24, TARGET_SR, true);
     view.setUint32(28, TARGET_SR * 2, true);
     view.setUint16(32, 2, true);
@@ -89,13 +113,10 @@
     view.setUint32(40, totalSamples * 2, true);
 
     let offset = 44;
-    for (let c = 0; c < chunks.length; c++) {
-      const ch = chunks[c];
-      for (let i = 0; i < ch.length; i++) {
-        const s = Math.max(-1, Math.min(1, ch[i]));
-        view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-        offset += 2;
-      }
+    for (let i = 0; i < totalSamples; i++) {
+      const s = Math.max(-1, Math.min(1, mono[i] * gain));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      offset += 2;
     }
     return new Blob([buffer], { type: 'audio/wav' });
   }
@@ -119,49 +140,67 @@
     preRoll = merged;
   }
 
-  async function finalizeUtterance() {
+  async function drainUploadQueue() {
+    if (uploading) return;
+    uploading = true;
+    try {
+      while (uploadQueue.length > 0) {
+        const item = uploadQueue.shift();
+        if (!item || !apiBase) continue;
+        if (!speaking) {
+          emitState('transcribing', uploadQueue.length > 0 ? `识别中（待识 ${uploadQueue.length} 句）` : '语音识别中...');
+        }
+        try {
+          const fd = new FormData();
+          fd.append('audio', item.blob, 'speech.wav');
+          const resp = await fetch(apiBase.replace(/\/$/, '') + '/api/live/asr', {
+            method: 'POST',
+            body: fd,
+          });
+          if (resp.ok) {
+            const data = await resp.json();
+            const text = (data && data.text ? String(data.text) : '').trim();
+            if (text) {
+              emitTranscript(text, data.elapsed_ms || 0);
+            }
+          }
+        } catch (err) {
+          console.warn('[SzxMicVad] ASR upload error:', err);
+        }
+      }
+    } finally {
+      uploading = false;
+      if (running && !speaking) {
+        emitState(muted ? 'muted' : 'listening', '');
+      }
+    }
+  }
+
+  function finalizeUtterance() {
     if (!speaking) return;
     speaking = false;
     loudBlocks = 0;
     const chunks = speechChunks;
     const count = speechSampleCount;
+    const peak = peakInUtterance;
     speechChunks = [];
     speechSampleCount = 0;
+    peakInUtterance = 0;
 
-    if (muted || count < MIN_SPEECH_SAMPLES || !apiBase) {
-      emitState(muted ? 'muted' : 'listening', '');
-      return;
-    }
-    if (inFlight) {
-      emitState('listening', '');
-      return;
-    }
-
-    inFlight = true;
-    emitState('transcribing', '语音识别中...');
-    try {
-      const wavBlob = encodeWav16k(chunks, count);
-      const fd = new FormData();
-      fd.append('audio', wavBlob, 'speech.wav');
-      const resp = await fetch(apiBase.replace(/\/$/, '') + '/api/live/asr', {
-        method: 'POST',
-        body: fd,
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        const text = (data && data.text ? String(data.text) : '').trim();
-        if (text && !muted) {
-          emitTranscript(text, data.elapsed_ms || 0);
-        }
-      }
-    } catch (err) {
-      console.warn('[SzxMicVad] ASR upload error:', err);
-    } finally {
-      inFlight = false;
-      if (running) {
+    // 过滤极短响动或极微弱环境噪声
+    if (muted || count < MIN_SPEECH_SAMPLES || peak < 0.032 || !apiBase) {
+      if (!uploading) {
         emitState(muted ? 'muted' : 'listening', '');
       }
+      return;
     }
+
+    const wavBlob = encodeWav16kNormalized(chunks, count);
+    if (uploadQueue.length >= MAX_UPLOAD_QUEUE) {
+      uploadQueue.shift();
+    }
+    uploadQueue.push({ blob: wavBlob, createdAt: Date.now() });
+    drainUploadQueue();
   }
 
   let speechRec = null;
@@ -216,9 +255,7 @@
     }
     if (running) {
       if (audioCtx && audioCtx.state === 'suspended') {
-        try {
-          await audioCtx.resume();
-        } catch (_) {}
+        try { await audioCtx.resume(); } catch (_) {}
       }
       emitState(muted ? 'muted' : 'listening', '');
       return true;
@@ -240,9 +277,7 @@
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       audioCtx = new AudioCtx();
       if (audioCtx.state === 'suspended') {
-        try {
-          await audioCtx.resume();
-        } catch (_) {}
+        try { await audioCtx.resume(); } catch (_) {}
       }
       sourceNode = audioCtx.createMediaStreamSource(mediaStream);
       procNode = audioCtx.createScriptProcessor(4096, 1, 1);
@@ -250,10 +285,11 @@
       muteGain.gain.value = 0;
 
       const inRate = audioCtx.sampleRate || 48000;
-      noiseFloor = 0.009;
+      noiseFloor = 0.010;
       preRoll = new Float32Array(0);
       speechChunks = [];
       speechSampleCount = 0;
+      peakInUtterance = 0;
       speaking = false;
       loudBlocks = 0;
       running = true;
@@ -264,25 +300,33 @@
           speaking = false;
           speechChunks = [];
           speechSampleCount = 0;
+          peakInUtterance = 0;
           loudBlocks = 0;
           return;
         }
         const raw = ev.inputBuffer.getChannelData(0);
         const pcm = downsampleTo16k(raw, inRate);
         let sumSq = 0;
-        for (let i = 0; i < pcm.length; i++) sumSq += pcm[i] * pcm[i];
+        let blockPeak = 0;
+        for (let i = 0; i < pcm.length; i++) {
+          const v = pcm[i];
+          sumSq += v * v;
+          const a = Math.abs(v);
+          if (a > blockPeak) blockPeak = a;
+        }
         const rms = Math.sqrt(sumSq / Math.max(1, pcm.length));
         const now = performance.now();
-        const threshold = Math.max(0.016, Math.min(0.055, noiseFloor * 2.5));
+        const threshold = Math.max(0.018, Math.min(0.060, noiseFloor * 2.7));
 
         if (!speaking) {
           appendPreRoll(pcm);
-          if (rms > threshold) {
+          if (rms > threshold && blockPeak > 0.032) {
             loudBlocks += 1;
-            if (loudBlocks >= 2) {
+            if (loudBlocks >= 3) {
               speaking = true;
               speechStartAt = now;
               lastVoiceAt = now;
+              peakInUtterance = blockPeak;
               speechChunks = preRoll.length > 0 ? [preRoll, pcm] : [pcm];
               speechSampleCount = preRoll.length + pcm.length;
               preRoll = new Float32Array(0);
@@ -290,11 +334,12 @@
             }
           } else {
             loudBlocks = 0;
-            noiseFloor = Math.max(0.005, Math.min(0.025, noiseFloor * 0.94 + rms * 0.06));
+            noiseFloor = Math.max(0.006, Math.min(0.026, noiseFloor * 0.94 + rms * 0.06));
           }
         } else {
           speechChunks.push(pcm);
           speechSampleCount += pcm.length;
+          if (blockPeak > peakInUtterance) peakInUtterance = blockPeak;
           if (rms > threshold * 0.72) {
             lastVoiceAt = now;
           }
@@ -326,40 +371,45 @@
     speaking = false;
     speechChunks = [];
     speechSampleCount = 0;
+    peakInUtterance = 0;
+    preRoll = new Float32Array(0);
+    if (speechRec) {
+      try { speechRec.stop(); } catch (_) {}
+      speechRec = null;
+    }
+    try { if (procNode) procNode.disconnect(); } catch (_) {}
+    try { if (sourceNode) sourceNode.disconnect(); } catch (_) {}
+    try { if (muteGain) muteGain.disconnect(); } catch (_) {}
     try {
-      if (speechRec) {
-        speechRec.stop();
-        speechRec = null;
+      if (mediaStream) {
+        mediaStream.getTracks().forEach(function (t) { t.stop(); });
       }
-      if (procNode) procNode.disconnect();
-      if (sourceNode) sourceNode.disconnect();
-      if (muteGain) muteGain.disconnect();
-      if (audioCtx) audioCtx.close();
-      if (mediaStream) mediaStream.getTracks().forEach((t) => t.stop());
     } catch (_) {}
+    try { if (audioCtx) audioCtx.close(); } catch (_) {}
     procNode = null;
     sourceNode = null;
     muteGain = null;
-    audioCtx = null;
     mediaStream = null;
-    emitState('stopped', '收音已暂停');
+    audioCtx = null;
+    emitState('stopped', '已暂停收音');
   }
 
-  function setMuted(flag) {
-    muted = !!flag;
+  function setMuted(val) {
+    muted = !!val;
     if (muted) {
       speaking = false;
       speechChunks = [];
       speechSampleCount = 0;
+      peakInUtterance = 0;
       loudBlocks = 0;
-      emitState('muted', '播报防回声保护中');
-    } else if (running) {
+      emitState('muted', '播报防回声中');
+    } else if (running && !uploading) {
       emitState('listening', '');
     }
   }
 
   function flushNow() {
-    if (speaking && speechSampleCount >= MIN_SPEECH_SAMPLES) {
+    if (speaking) {
       finalizeUtterance();
     }
   }
@@ -369,8 +419,6 @@
     stop: stop,
     setMuted: setMuted,
     flushNow: flushNow,
-    isRunning: function () {
-      return running;
-    },
+    isRunning: function () { return running; },
   };
 })();

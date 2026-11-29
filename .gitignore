@@ -17,6 +17,7 @@ backend/data/ai_anchor_poses/
 backend/data/ai_anchor_poses_v2/
 backend/data/avatars/
 backend/data/audio/
+backend/data/asr_models/
 backend/data/uploads/
 backend/ml/checkpoints/
 mobile_flutter/web/three_stage/models/

@@ -137,9 +137,13 @@ def pack_web_hotpatch() -> None:
     PATCH_TAR.parent.mkdir(parents=True, exist_ok=True)
     cnt = 0
     with tarfile.open(PATCH_TAR, "w:gz", compresslevel=6) as tar:
-        srv = ROOT / "backend" / "deploy" / "ecs_dual_server.py"
-        tar.add(srv, arcname="deploy/ecs_dual_server.py")
-        cnt += 1
+        for src, arc in (
+            (ROOT / "backend" / "deploy" / "ecs_dual_server.py", "deploy/ecs_dual_server.py"),
+            (ROOT / "backend" / "deploy" / "shengzhixing.service", "deploy/shengzhixing.service"),
+            (ROOT / "backend" / "app" / "services" / "asr_service.py", "backend/app/services/asr_service.py"),
+        ):
+            tar.add(src, arcname=arc)
+            cnt += 1
 
         for p in sorted(WEB_BUILD.rglob("*")):
             if not p.is_file():

@@ -14,5 +14,6 @@ imageio-ffmpeg>=0.5.1
 edge-tts>=6.1.12
 pypinyin>=0.51.0
 faster-whisper>=1.0.3
+sherpa-onnx>=1.10.0
 onnxruntime>=1.18.0
 rtmlib>=0.0.10

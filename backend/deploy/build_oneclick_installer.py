@@ -102,8 +102,8 @@ fi
 "$APP_DIR/venv/bin/pip" install torch --index-url https://download.pytorch.org/whl/cpu -q
 "$APP_DIR/venv/bin/pip" install -r "$APP_DIR/deploy/requirements_ecs_cpu.txt" -i https://pypi.tuna.tsinghua.edu.cn/simple -q
 
-echo "      预缓存本地轻量普通话语音模型 (faster-whisper tiny int8)..."
-HF_ENDPOINT=https://hf-mirror.com "$APP_DIR/venv/bin/python" -c "from faster_whisper import WhisperModel; WhisperModel('tiny', device='cpu', compute_type='int8')" || true
+echo "      预缓存阿里通义高精度中文语音识别模型 (SenseVoiceSmall int8, ~155MB)..."
+"$APP_DIR/venv/bin/python" -c "import sys; sys.path.insert(0, '$APP_DIR/backend'); from app.services.asr_service import local_asr_service; ok = local_asr_service.ensure_sensevoice_files(True); print('SenseVoiceSmall ready:', ok)" || true
 
 # 6. 签发自签 IP-SAN TLS 证书 + 启动独立单进程双端口服务 (8088 HTTP + 8443 HTTPS)
 echo "[5/5] 签发独立 HTTPS 证书并启动 shengzhixing.service (8088 HTTP + 8443 HTTPS)..."
