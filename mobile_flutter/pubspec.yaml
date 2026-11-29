@@ -1,0 +1,38 @@
+name: shengzhixing
+description: 声之形 — 听障人群全双工手语沟通、逐势学习、权威教学与 3D 互动社区手机应用（Flutter + Unity URP）
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  http: ^1.2.2
+  web_socket_channel: ^3.0.1
+  camera: ^0.11.0+2
+  image_picker: ^1.1.2
+  flutter_tts: ^4.2.0
+  speech_to_text: ^7.0.0
+  url_launcher: ^6.3.1
+  webview_flutter: ^4.10.0
+  shared_preferences: ^2.3.3
+  web: ^1.1.0
+  # 当在 Unity Editor 导出 unityLibrary (.aar) / UnityFramework 后启用下行官方 Unity 桥接插件：
+  # flutter_embed_unity: ^1.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/renders/
+  fonts:
+    - family: NotoSansSC
+      fonts:
+        - asset: assets/fonts/NotoSansSC.ttf

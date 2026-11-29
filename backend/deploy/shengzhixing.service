@@ -1,0 +1,26 @@
+[Unit]
+Description=ShengZhiXing Sign Language Dual-Port Service (8088 HTTP + 8443 HTTPS, Zero Port-80 Conflict)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/shengzhixing/backend
+Environment=SZX_APP_ROOT=/opt/shengzhixing
+Environment=SZX_HTTP_PORT=8088
+Environment=SZX_HTTPS_PORT=8443
+Environment=SZX_SSL_CERT=/etc/ssl/shengzhixing/server.crt
+Environment=SZX_SSL_KEY=/etc/ssl/shengzhixing/server.key
+Environment=HF_ENDPOINT=https://hf-mirror.com
+Environment=SZX_WHISPER_MODEL=tiny
+Environment=SZX_WHISPER_THREADS=2
+Environment=OMP_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+ExecStart=/opt/shengzhixing/venv/bin/python /opt/shengzhixing/deploy/ecs_dual_server.py
+Restart=always
+RestartSec=3
+# 严格设置内存硬上限，保护同机 4GB 内存里的原有 80 端口项目绝不被挤崩！
+MemoryHigh=1400M
+MemoryMax=1800M
+
+[Install]
+WantedBy=multi-user.target

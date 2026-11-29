@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+backend/.venv/
+backend/venv/
+backend/data/*.db
+backend/.env
+*.pt
+*.onnx
+
+# Large local media, training caches & 3D binary models
+# (Production runtime bundle with all 315 AI anchor clips + compiled web is published via GitHub Releases)
+backend/data/raw_csl_sources/
+backend/data/ai_anchor_clips/
+backend/data/digital_human_clips/
+backend/data/ai_anchor_poses/
+backend/data/ai_anchor_poses_v2/
+backend/data/avatars/
+backend/data/audio/
+backend/data/uploads/
+backend/ml/checkpoints/
+mobile_flutter/web/three_stage/models/
+mobile_flutter/web/mediapipe/**/*.wasm
+mobile_flutter/web/mediapipe/**/*.task
+mobile_flutter/assets/fonts/*.ttf
+unity_3d/Assets/Avatars/*.glb
+unity_3d/Assets/Avatars/*.vrm
+
+# Flutter / Dart
+mobile_flutter/.dart_tool/
+mobile_flutter/.packages
+mobile_flutter/build/
+mobile_flutter/android/build/
+mobile_flutter/.flutter-plugins*
+mobile_flutter/android/.gradle/
+mobile_flutter/ios/Pods/
+
+# Unity
+unity_3d/Library/
+unity_3d/Temp/
+unity_3d/Obj/
+unity_3d/Build/
+unity_3d/Builds/
+unity_3d/Logs/
+unity_3d/UserSettings/
+*.csproj
+*.sln
+
+# Outputs & local scratch
+.github/workflows/
+output/
+scratch/
+.DS_Store
+Thumbs.db

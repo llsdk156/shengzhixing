@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>声之形 · 离线 60fps MediaPipe 42 关节点双手动态手语追踪</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #F1EFE9;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    #wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    video, canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+    }
+    #fallback {
+      position: relative;
+      z-index: 4;
+      text-align: center;
+      padding: 12px;
+      color: #5E5C57;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    #start-btn {
+      margin-top: 8px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid #1F6E5C;
+      background: #1F6E5C;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #top-badge {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      z-index: 6;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(24, 24, 27, 0.72);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 500;
+    }
+    #dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #3EE6C4;
+      flex-shrink: 0;
+    }
+    #hud {
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: 8px;
+      z-index: 6;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(24, 24, 27, 0.76);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    #hud-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    #charge-bar {
+      height: 4px;
+      width: 44px;
+      border-radius: 99px;
+      background: rgba(255,255,255,0.25);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    #charge-fill {
+      height: 100%;
+      width: 0%;
+      background: #3EE6C4;
+      transition: width 0.06s linear;
+    }
+    #emit-now-btn {
+      display: none;
+      border: 0;
+      border-radius: 999px;
+      background: #1F6E5C;
+      color: #fff;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 3px 8px;
+      cursor: pointer;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <video id="cam" autoplay playsinline webkit-playsinline="true" x5-playsinline="true" x5-video-player-type="h5" muted disableRemotePlayback controlslist="nodownload nofullscreen noremoteplayback"></video>
+    <canvas id="overlay"></canvas>
+    <div id="fallback">
+      <div id="status-text">正在初始化 42 点双手手语识别引擎...</div>
+      <button id="start-btn" style="display:none;">开启摄像头识别手语</button>
+    </div>
+    <div id="top-badge">
+      <span id="dot"></span>
+      <span id="badge-text">328词双手识别就绪</span>
+    </div>
+    <div id="hud">
+      <span id="hud-label">伸手入镜比划手语，支持单/双手动态识别</span>
+      <div id="charge-bar"><div id="charge-fill"></div></div>
+      <button id="emit-now-btn" type="button">立即识别</button>
+    </div>
+  </div>
+
+  <script type="module">
+    import { FilesetResolver, HandLandmarker } from './vision_bundle.mjs';
+
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode') || 'comm'; // comm | dialogue | learn | battle | coach
+    const video = document.getElementById('cam');
+    const canvas = document.getElementById('overlay');
+    const ctx = canvas.getContext('2d');
+    const fallbackEl = document.getElementById('fallback');
+    const statusText = document.getElementById('status-text');
+    const startBtn = document.getElementById('start-btn');
+    const topBadge = document.getElementById('top-badge');
+    const badgeDot = document.getElementById('dot');
+    const badgeText = document.getElementById('badge-text');
+    const hud = document.getElementById('hud');
+    const hudLabel = document.getElementById('hud-label');
+    const chargeFill = document.getElementById('charge-fill');
+    const emitNowBtn = document.getElementById('emit-now-btn');
+
+    const CONNECTIONS = [
+      [0,1],[1,2],[2,3],[3,4],
+      [0,5],[5,6],[6,7],[7,8],
+      [5,9],[9,10],[10,11],[11,12],
+      [9,13],[13,14],[14,15],[15,16],
+      [13,17],[17,18],[18,19],[19,20],[0,17],
+    ];
+
+    let handLandmarker = null;
+    let lastVideoTime = -1;
+    let stableGesture = '';
+    let holdStartMs = 0;
+    let lastEmitMs = 0;
+    let lastCoachFrameMs = 0;
+
+    // 328 词双手动态轨迹滑动缓冲（~15fps，最多保留 36 帧 ≈ 2.4 秒动作窗口）
+    let twoHandBuf = [];
+    let lastSampleMs = 0;
+    let prevWristCenter = null;
+    let motionFrames = 0;
+    let calmStartMs = 0;
+    let lastServerLabel = '';
+    let lastServerTimeMs = 0;
+    let lastStaticLabel = '';
+    let lastStaticEmitMs = 0;
+
+    window.addEventListener('message', (ev) => {
+      if (ev.data && ev.data.type === 'SLR_RESULT_FEEDBACK') {
+        lastServerLabel = ev.data.label || '';
+        lastServerTimeMs = performance.now();
+        if (lastServerLabel) {
+          hudLabel.textContent = `已识别：${lastServerLabel}`;
+        }
+      }
+    });
+
+    function dist(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+    }
+
+    function toFlat(lm) {
+      return lm.map((p) => [
+        Number(p.x.toFixed(4)),
+        Number(p.y.toFixed(4)),
+        Number((p.z || 0).toFixed(4)),
+      ]);
+    }
+
+    function classifyQuickGesture(lm) {
+      const w = lm[0];
+      const scale = Math.max(dist(w, lm[9]), 1e-4);
+      const ext = (tip, pip) => (dist(w, lm[tip]) / scale - dist(w, lm[pip]) / scale + 0.5) > 0.56;
+      const thumb = ext(4, 3), index = ext(8, 6), middle = ext(12, 10), ring = ext(16, 14), pinky = ext(20, 18);
+      const pinch = dist(lm[4], lm[8]) / scale;
+      const count = [thumb, index, middle, ring, pinky].filter(Boolean).length;
+      const palmUp = (w.y - lm[9].y) / scale;
+      const isB = mode === 'battle' || mode === 'coach';
+
+      if (pinch < 0.38 && middle && ring) return isB ? 'OK · 沉稳月印' : '没问题';
+      if (thumb && pinky && !index && !middle && !ring) return isB ? '手机 · 讯号震波' : '手机';
+      if (thumb && index && pinky && !middle && !ring) return isB ? '爱 · 繁花暖心' : '爱';
+      if (pinky && !thumb && !index && !middle && !ring) return isB ? '星星 · 星穹坠落' : '星星';
+      if (thumb && index && !middle && !ring && !pinky) return isB ? '时间 · 时空剑光' : '时间';
+      if (thumb && !index && !middle && !ring && !pinky) return isB ? '晴 · 明晴净化' : '谢谢';
+      if (index && middle && ring && !pinky) return isB ? '水 · 碧波甘露' : '水';
+      if (!thumb && index && middle && ring && pinky) return isB ? '春天 · 繁花绽放' : '春天';
+      if (index && middle && !ring && !pinky) return isB ? '冰 · 寒霜冰封' : '地铁';
+      if (index && !middle && !ring && !pinky) return isB ? '雷 · 紫霄神雷' : '请问';
+      if (count >= 4) {
+        if (palmUp < -0.15) return isB ? '保护 · 玄玉守护盾' : '请稍等';
+        return isB ? '火 · 烈焰破防' : '你好';
+      }
+      if (count <= 1 && !index) return isB ? '风 · 青岚疾风斩' : '稳';
+      return isB ? '自由手势 · 实时生技' : '请问';
+    }
+
+    function assignTwoHands(res, aspect) {
+      let rightLm = null;
+      let leftLm = null;
+      const list = res.landmarks || [];
+      const handed = res.handednesses || [];
+      for (let i = 0; i < list.length && i < 2; i++) {
+        const lm = list[i];
+        const cat = handed[i] && handed[i][0] ? (handed[i][0].categoryName || '') : '';
+        // 前置摄像头非镜像原图中，画面左侧 (x < 0.5) 对应演员右手、右侧对应演员左手
+        if (cat === 'Right' && !rightLm) {
+          rightLm = lm;
+        } else if (cat === 'Left' && !leftLm) {
+          leftLm = lm;
+        } else if (!rightLm) {
+          rightLm = lm;
+        } else {
+          leftLm = lm;
+        }
+      }
+      if (list.length === 2 && rightLm && leftLm && rightLm[0].x > leftLm[0].x) {
+        // 统一与标准国标语料库左右通道一致
+        const tmp = rightLm;
+        rightLm = leftLm;
+        leftLm = tmp;
+      }
+      return {
+        right: rightLm ? toFlat(rightLm) : null,
+        left: leftLm ? toFlat(leftLm) : null,
+        rightRaw: rightLm,
+        leftRaw: leftLm,
+        aspect: Number(aspect.toFixed(4)),
+        handsCount: (rightLm ? 1 : 0) + (leftLm ? 1 : 0),
+      };
+    }
+
+    function emitDynamicSequence(reason, quickLabel, keepOverlap) {
+      if (twoHandBuf.length < 3) return;
+      const aspect = (video.videoWidth || 640) / Math.max(1, video.videoHeight || 480);
+      const lastEntry = twoHandBuf[twoHandBuf.length - 1];
+      const primaryFlat = lastEntry.right || lastEntry.left || [];
+      const eventType = mode === 'dialogue'
+        ? 'CAMERA_GESTURE_DIALOGUE'
+        : (mode === 'learn' ? 'CAMERA_GESTURE_LEARN' : 'CAMERA_GESTURE_COMM');
+
+      window.parent?.postMessage({
+        type: eventType,
+        landmarks: primaryFlat,
+        twoHandFrames: twoHandBuf.slice(-32),
+        aspect: Number(aspect.toFixed(4)),
+        recognitionMode: reason === 'static' ? 'static' : 'dynamic',
+        gestureLabel: quickLabel || '',
+        isManual: reason === 'manual',
+      }, '*');
+
+      // 连续多词打手语时保留尾部 3~4 帧衔接缓冲，无缝切入下一个词而不断流！
+      twoHandBuf = keepOverlap ? twoHandBuf.slice(-4) : [];
+      motionFrames = 0;
+      calmStartMs = 0;
+      lastEmitMs = performance.now();
+      chargeFill.style.width = '100%';
+      hudLabel.textContent = '连贯识别中...';
+    }
+
+    emitNowBtn.addEventListener('click', () => {
+      if (twoHandBuf.length >= 3) {
+        emitDynamicSequence('manual', stableGesture, false);
+      }
+    });
+
+    async function initTracker() {
+      try {
+        const vision = await FilesetResolver.forVisionTasks('./wasm');
+        try {
+          handLandmarker = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: './models/hand_landmarker.task', delegate: 'GPU' },
+            runningMode: 'VIDEO',
+            numHands: 2,
+            minHandDetectionConfidence: 0.45,
+            minHandPresenceConfidence: 0.45,
+            minTrackingConfidence: 0.45,
+          });
+        } catch (_gpuErr) {
+          // 笔记本/无 WebGL 环境下自动回退 CPU WASM 推理，保证 100% 可用
+          handLandmarker = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: './models/hand_landmarker.task', delegate: 'CPU' },
+            runningMode: 'VIDEO',
+            numHands: 2,
+            minHandDetectionConfidence: 0.45,
+            minHandPresenceConfidence: 0.45,
+            minTrackingConfidence: 0.45,
+          });
+        }
+        await startCamera();
+      } catch (err) {
+        console.warn('[MediaPipe] init notice:', err);
+        statusText.textContent = '请点击授权开启前置摄像头，即可实时识别 328 词单/双手手语';
+        startBtn.style.display = 'inline-block';
+      }
+    }
+
+    async function startCamera() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        });
+        video.srcObject = stream;
+        await video.play();
+        fallbackEl.style.display = 'none';
+        hud.style.display = 'flex';
+        topBadge.style.display = 'flex';
+        if (mode !== 'battle' && mode !== 'coach') {
+          emitNowBtn.style.display = 'inline-block';
+        }
+        requestAnimationFrame(loop);
+      } catch (err) {
+        statusText.textContent = (mode === 'battle' || mode === 'coach')
+          ? '未检测到可用摄像头权限\n请授权后直接对着镜头比划手势出招'
+          : '前置视频手语识别区\n点击授权开启实时 42 点双手手语转普通话';
+        startBtn.style.display = 'inline-block';
+      }
+    }
+
+    startBtn.addEventListener('click', () => {
+      startBtn.style.display = 'none';
+      statusText.textContent = '正在请求摄像头权限...';
+      startCamera();
+    });
+
+    function drawHand(landmarks, isLeft) {
+      ctx.strokeStyle = isLeft ? 'rgba(217, 155, 38, 0.90)' : 'rgba(31, 110, 92, 0.92)';
+      ctx.lineWidth = 2.4;
+      for (const [a, b] of CONNECTIONS) {
+        const p1 = landmarks[a];
+        const p2 = landmarks[b];
+        ctx.beginPath();
+        ctx.moveTo(p1.x * canvas.width, p1.y * canvas.height);
+        ctx.lineTo(p2.x * canvas.width, p2.y * canvas.height);
+        ctx.stroke();
+      }
+      ctx.fillStyle = isLeft ? '#FBBF24' : '#3EE6C4';
+      for (const p of landmarks) {
+        ctx.beginPath();
+        ctx.arc(p.x * canvas.width, p.y * canvas.height, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function loop(now) {
+      requestAnimationFrame(loop);
+      if (!handLandmarker || video.readyState < 2) return;
+      if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+        canvas.width = video.videoWidth || 640;
+        canvas.height = video.videoHeight || 480;
+      }
+      if (video.currentTime === lastVideoTime) return;
+      lastVideoTime = video.currentTime;
+
+      const res = handLandmarker.detectForVideo(video, now);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const aspect = (video.videoWidth || 640) / Math.max(1, video.videoHeight || 480);
+
+      if (res.landmarks && res.landmarks.length > 0) {
+        const pair = assignTwoHands(res, aspect);
+        if (pair.rightRaw) drawHand(pair.rightRaw, false);
+        if (pair.leftRaw) drawHand(pair.leftRaw, true);
+
+        const primaryRaw = pair.rightRaw || pair.leftRaw;
+        const gLabel = classifyQuickGesture(primaryRaw);
+        const flatLm = pair.right || pair.left;
+
+        badgeDot.style.background = pair.handsCount === 2 ? '#FBBF24' : '#3EE6C4';
+        badgeText.textContent = (mode === 'battle' || mode === 'coach')
+          ? `五指追踪中 · ${pair.handsCount}手`
+          : `328词识别 · 已追踪 ${pair.handsCount} 只手`;
+
+        // 对战 / AI 教练模式保持原有高频 21 点接口
+        if ((mode === 'battle' || mode === 'coach') && now - lastCoachFrameMs > 180) {
+          lastCoachFrameMs = now;
+          window.parent?.postMessage({
+            type: 'CAMERA_COACH_FRAME',
+            landmarks: flatLm,
+            gestureLabel: gLabel,
+          }, '*');
+        }
+
+        // 沟通 / 学习 / 对话模式：15fps 连续流式双手轨迹切分（支持多词一口气连打不断流！）
+        if (mode !== 'battle' && mode !== 'coach' && now - lastSampleMs >= 65) {
+          lastSampleMs = now;
+          twoHandBuf.push({ right: pair.right, left: pair.left, aspect: pair.aspect });
+          if (twoHandBuf.length > 36) twoHandBuf.shift();
+
+          const cx = pair.rightRaw && pair.leftRaw
+            ? 0.5 * (pair.rightRaw[0].x + pair.leftRaw[0].x)
+            : primaryRaw[0].x;
+          const cy = pair.rightRaw && pair.leftRaw
+            ? 0.5 * (pair.rightRaw[0].y + pair.leftRaw[0].y)
+            : primaryRaw[0].y;
+          const vel = prevWristCenter ? Math.hypot(cx - prevWristCenter[0], cy - prevWristCenter[1]) : 0;
+          prevWristCenter = [cx, cy];
+
+          if (vel > 0.014 || pair.handsCount === 2) {
+            motionFrames += 1;
+            calmStartMs = 0;
+          } else if (motionFrames >= 6) {
+            if (!calmStartMs) calmStartMs = now;
+            // 词尾自然短停 280ms 立即切词并保留 4 帧滑窗衔接下一词
+            if (now - calmStartMs >= 280 && now - lastEmitMs > 650) {
+              emitDynamicSequence('dynamic', gLabel, true);
+              return;
+            }
+          }
+          // 连续不停顿打多词时，每约 1.15s 自动分段吐词并保留 4 帧重叠滑窗
+          if (motionFrames >= 18 && now - lastEmitMs > 950) {
+            emitDynamicSequence('dynamic', gLabel, true);
+            return;
+          }
+        }
+
+        // 静态手形连续切换通道（变换手势 0.55s 自动追加下一词；同一手势保持不动不反复刷屏）
+        const holdNeed = mode === 'battle' ? 680 : 560;
+        if (gLabel === stableGesture) {
+          const held = now - holdStartMs;
+          const pct = Math.min(100, Math.round((held / holdNeed) * 100));
+          chargeFill.style.width = `${pct}%`;
+          if (now - lastServerTimeMs > 1800) {
+            hudLabel.textContent = (mode !== 'battle' && mode !== 'coach' && motionFrames >= 4)
+              ? `连续捕捉 ${twoHandBuf.length} 帧 · 可继续比划下一词`
+              : `${gLabel} · ${pct}%`;
+          }
+          if (mode !== 'coach' && held >= holdNeed && now - lastEmitMs > 650) {
+            if (mode === 'battle') {
+              lastEmitMs = now;
+              holdStartMs = now;
+              chargeFill.style.width = '100%';
+              window.parent?.postMessage({
+                type: 'CAMERA_GESTURE_BATTLE',
+                landmarks: flatLm,
+                gestureLabel: gLabel,
+              }, '*');
+            } else if (motionFrames < 6) {
+              const isNewStatic = gLabel !== lastStaticLabel || (now - lastStaticEmitMs > 2600);
+              if (isNewStatic) {
+                lastStaticLabel = gLabel;
+                lastStaticEmitMs = now;
+                emitDynamicSequence('static', gLabel, true);
+              }
+              holdStartMs = now;
+            }
+          }
+        } else {
+          stableGesture = gLabel;
+          holdStartMs = now;
+          chargeFill.style.width = motionFrames >= 4 ? `${Math.min(95, Math.round((twoHandBuf.length / 18) * 100))}%` : '18%';
+          if (now - lastServerTimeMs > 1800) {
+            hudLabel.textContent = motionFrames >= 4
+              ? `连续捕捉 (${twoHandBuf.length}帧)...`
+              : `识别中：${gLabel}`;
+          }
+        }
+      } else {
+        // 手离开画面时，若已录下有效手语段（>=6帧），自动收尾送入识别！
+        if (mode !== 'battle' && mode !== 'coach' && twoHandBuf.length >= 6 && now - lastEmitMs > 650) {
+          emitDynamicSequence('dynamic', stableGesture, false);
+        } else {
+          twoHandBuf = [];
+          motionFrames = 0;
+        }
+        prevWristCenter = null;
+        stableGesture = '';
+        lastStaticLabel = '';
+        calmStartMs = 0;
+        chargeFill.style.width = '0%';
+        badgeDot.style.background = '#9CA3AF';
+        badgeText.textContent = (mode === 'battle' || mode === 'coach') ? '等待举手出招' : '328词双手识别待命';
+        if (now - lastServerTimeMs > 2500) {
+          hudLabel.textContent = (mode === 'battle' || mode === 'coach')
+            ? '请将右手举入画面中央，AI 实时识别五指手势'
+            : '伸出单手或双手比划手语，自动识别并转普通话';
+        }
+      }
+    }
+
+    initTracker();
+  </script>
+</body>
+</html>
