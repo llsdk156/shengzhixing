@@ -118,6 +118,16 @@ def precompress_web_build() -> None:
         WEB_BUILD / "mediapipe" / "wasm" / "vision_wasm_nosimd_internal.wasm",
         WEB_BUILD / "mediapipe" / "wasm" / "vision_wasm_nosimd_internal.js",
         WEB_BUILD / "mediapipe" / "models" / "hand_landmarker.task",
+        WEB_BUILD / "three_stage" / "engine.js",
+        WEB_BUILD / "three_stage" / "csl_motion_library.js",
+        WEB_BUILD / "three_stage" / "battle_vfx_3d.js",
+        WEB_BUILD / "three_stage" / "vendor" / "three" / "build" / "three.module.js",
+        WEB_BUILD / "three_stage" / "vendor" / "three-vrm" / "three-vrm.module.js",
+        WEB_BUILD / "three_stage" / "vendor" / "three" / "examples" / "jsm" / "loaders" / "GLTFLoader.js",
+        WEB_BUILD / "three_stage" / "vendor" / "three" / "examples" / "jsm" / "controls" / "OrbitControls.js",
+        WEB_BUILD / "three_stage" / "models" / "linqing.vrm",
+        WEB_BUILD / "three_stage" / "models" / "guyan.vrm",
+        WEB_BUILD / "three_stage" / "models" / "suqing.vrm",
     ]
 
     tot_raw = 0
@@ -157,8 +167,8 @@ def pack_web_hotpatch() -> None:
             if not p.is_file():
                 continue
             rel = p.relative_to(WEB_BUILD).as_posix()
-            # 跳过未改动的 72MB 3D模型与未压缩的原始 MediaPipe 大文件（保留 .br/.gz 预压缩提速文件！）
-            if rel.startswith("three_stage/models/"):
+            # 跳过未使用的 27MB GLB 备选模型与未压缩原始 MediaPipe 大文件（保留优化后 .vrm 及所有 .br/.gz 预压缩提速文件！）
+            if rel.startswith("three_stage/models/") and ("cn_real_" in rel):
                 continue
             if rel.startswith(("mediapipe/wasm/", "mediapipe/models/")) and not rel.endswith((".br", ".gz")):
                 continue

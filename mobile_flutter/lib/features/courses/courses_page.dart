@@ -37,8 +37,16 @@ class _CoursesPageState extends State<CoursesPage> {
   String _activeCategory = '全部';
   bool _loading = true;
 
-  // false = 软件内原生高清直播现实真人 MP4（本地后端默认） | true = B 站官方 HTTPS 内嵌播放器（云端托管默认）
-  bool _useBiliIframe = ApiWsClient.isStandaloneCloud;
+  // 云端部署/HTTPS 环境默认走 B 站官方高速 HTTPS 直看（免占 1Mbps 服务器带宽，且彻底兼容安卓夸克/小米浏览器）；
+  // 本地局域网开发默认走后端原生流（支持 0.5x~1.25x 慢放），两侧随时一键互切。
+  static bool get _defaultUseBiliIframe {
+    if (ApiWsClient.isStandaloneCloud) return true;
+    final b = ApiWsClient.baseUrl.toLowerCase();
+    final isLocal = b.contains('127.0.0.1') || b.contains('localhost');
+    return !isLocal;
+  }
+
+  bool _useBiliIframe = _defaultUseBiliIframe;
   double _playbackRate = 1.0;
 
   static const List<double> _speedOptions = [0.5, 0.75, 1.0, 1.25];
@@ -260,7 +268,7 @@ class _CoursesPageState extends State<CoursesPage> {
                                           border: Border.all(color: AppColors.border),
                                         ),
                                         child: Text(
-                                          _useBiliIframe ? '切回原生直播' : 'B站内嵌源',
+                                          _useBiliIframe ? '切原生流' : '切B站高速',
                                           style: TextStyle(
                                             fontSize: 11,
                                             fontWeight: FontWeight.w600,

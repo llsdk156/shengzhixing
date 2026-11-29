@@ -52,6 +52,7 @@ class _WebNativeVideoPlayerState extends State<_WebNativeVideoPlayer> {
       final effectiveSrc = srcUrl.contains('#') ? srcUrl : '$srcUrl#t=2';
       final el = web.HTMLVideoElement()
         ..src = effectiveSrc
+        ..poster = widget.posterUrl
         ..controls = true
         ..playsInline = true
         ..preload = 'metadata'

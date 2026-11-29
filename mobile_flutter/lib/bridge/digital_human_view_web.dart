@@ -178,6 +178,14 @@ class _WebDigitalHumanStageState extends State<_WebDigitalHumanStage> {
     } catch (_) {}
   }
 
+  Future<void> _loadPosterIntoMemoryBlob(String idleUrl) async {
+    final posterUrl = _derivePosterUrl(idleUrl);
+    final blobUrl = await _fetchBlobUrlCached(posterUrl);
+    final poster = _posterImg;
+    if (poster == null || _disposed) return;
+    poster.src = blobUrl ?? posterUrl;
+  }
+
   Future<void> _loadIdleIntoMemoryBlob(String url) async {
     final blobUrl = await _fetchBlobUrlCached(url);
     final idle = _idleEl;
@@ -222,9 +230,11 @@ class _WebDigitalHumanStageState extends State<_WebDigitalHumanStage> {
         ..style.pointerEvents = 'none'
         ..style.zIndex = '-1';
 
-      final poster = web.HTMLImageElement()
-        ..crossOrigin = 'anonymous'
-        ..src = _derivePosterUrl(widget.idleUrl);
+      final poster = web.HTMLImageElement()..crossOrigin = 'anonymous';
+      final cachedPosterBlob = _globalClipBlobCache[_derivePosterUrl(widget.idleUrl)];
+      if (cachedPosterBlob != null) {
+        poster.src = cachedPosterBlob;
+      }
 
       final idle = _createDecoderVideo(loop: true);
       final slotA = _createDecoderVideo(loop: widget.loop)
@@ -307,6 +317,7 @@ class _WebDigitalHumanStageState extends State<_WebDigitalHumanStage> {
       _slotA = slotA;
       _slotB = slotB;
 
+      _loadPosterIntoMemoryBlob(widget.idleUrl);
       _loadIdleIntoMemoryBlob(widget.idleUrl);
 
       final initQueue = widget.clipQueue;
@@ -613,10 +624,10 @@ class _WebDigitalHumanStageState extends State<_WebDigitalHumanStage> {
     }
   }
 
-  void _loadSingleActiveVideo(String url) {
+  Future<void> _loadSingleActiveVideo(String url) async {
     _queue = const [];
     _queueSignature = '';
-    _queueRunId++;
+    final runId = ++_queueRunId;
     _activeSlot = 0;
     _slotBlend = 1.0;
 
@@ -624,10 +635,12 @@ class _WebDigitalHumanStageState extends State<_WebDigitalHumanStage> {
     if (el == null) return;
     _loadedActiveUrl = url;
     _lastReportedSec = -1.0;
+    final blobUrl = await _fetchBlobUrlCached(url);
+    if (_disposed || runId != _queueRunId) return;
     el.loop = widget.loop;
     el.defaultPlaybackRate = widget.playbackRate;
     el.playbackRate = widget.playbackRate;
-    el.src = url;
+    el.src = blobUrl ?? url;
     el.load();
     _pokePlay(el);
   }
@@ -636,7 +649,7 @@ class _WebDigitalHumanStageState extends State<_WebDigitalHumanStage> {
   void didUpdateWidget(covariant _WebDigitalHumanStage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.idleUrl != widget.idleUrl && widget.idleUrl.isNotEmpty) {
-      _posterImg?.src = _derivePosterUrl(widget.idleUrl);
+      _loadPosterIntoMemoryBlob(widget.idleUrl);
       _loadIdleIntoMemoryBlob(widget.idleUrl);
     }
 

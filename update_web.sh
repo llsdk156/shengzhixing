@@ -5,7 +5,7 @@ set -euo pipefail
 
 APP_DIR="/opt/shengzhixing"
 REPO="${SZX_GITHUB_REPO:-llsdk156/shengzhixing}"
-TAG="${SZX_RELEASE_TAG:-v1.0.3}"
+TAG="${SZX_RELEASE_TAG:-v1.0.4}"
 ASSET="shengzhixing_web_patch.tar.gz"
 RAW_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
 TMP_TAR="/tmp/${ASSET}"
@@ -21,7 +21,7 @@ if [ ! -d "$APP_DIR/backend" ]; then
 fi
 
 echo "============================================================"
-echo " 声之形 · v1.0.3 极速热更新（手势识别精准修复 + 零二次卡顿 + 逐句排队 + SenseVoice）"
+echo " 声之形 · v1.0.4 极速热更新（3D秒开压缩 + 教学视频手机直看 + 学习页林清秒播）"
 echo " 承诺：只更新 /opt/shengzhixing，绝不触碰原有 80 端口项目！"
 echo "============================================================"
 

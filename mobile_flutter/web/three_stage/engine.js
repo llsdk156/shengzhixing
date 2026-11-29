@@ -43,8 +43,13 @@ const initialAvatarKey = params.get('avatar') || 'linqing';
 const initialGloss = params.get('gloss') || (currentMode === 'SignStudioMode' ? '你好' : '');
 
 const loadingEl = document.getElementById('loading-pill');
+const loadingTextEl = document.getElementById('loading-text');
 const angleBadgeEl = document.getElementById('angle-badge');
 const combatBannerEl = document.getElementById('combat-banner');
+
+function setLoadingText(msg) {
+  if (loadingTextEl) loadingTextEl.textContent = msg;
+}
 
 // ================= 1. Renderer & Scene 初始化 =================
 const renderer = new THREE.WebGLRenderer({
@@ -265,8 +270,12 @@ function normalizeEntityHeight(root, targetHeight) {
   });
 }
 
-async function loadCharacterEntity(url, targetHeight = 1.66) {
-  const gltf = await loader.loadAsync(url);
+async function loadCharacterEntity(url, targetHeight = 1.66, onProgress = null) {
+  const gltf = await loader.loadAsync(url, (ev) => {
+    if (onProgress && ev && ev.total > 0) {
+      onProgress(Math.min(1, ev.loaded / ev.total));
+    }
+  });
   const vrm = gltf.userData.vrm || null;
   const root = vrm ? vrm.scene : gltf.scene;
   if (vrm) {
@@ -330,28 +339,39 @@ async function loadStudioAvatar(urlOrKey) {
 
 async function loadBattleFighters(playerUrlOrKey = 'linqing', oppUrlOrKey = 'guyan') {
   if (loadingEl) loadingEl.style.display = 'flex';
+  setLoadingText('正在载入 3D 角色（首次加载后本地缓存秒开）0%');
+  let pProg = 0;
+  let oProg = 0;
+  const updateCombined = () => {
+    const pct = Math.min(99, Math.round(((pProg + oProg) * 0.5) * 100));
+    setLoadingText(`正在载入 3D 角色（加载后缓存秒开）${pct}%`);
+  };
   try {
-    const [pEnt, oEnt] = await Promise.all([
-      loadCharacterEntity(resolvePresetUrl(playerUrlOrKey, 'linqing'), 1.66),
-      loadCharacterEntity(resolvePresetUrl(oppUrlOrKey, 'guyan'), 1.74),
-    ]);
-    disposeEntity(state.playerEntity, battleGroup);
-    disposeEntity(state.opponentEntity, battleGroup);
+    const pUrl = resolvePresetUrl(playerUrlOrKey, 'linqing');
+    const oUrl = resolvePresetUrl(oppUrlOrKey, 'guyan');
 
-    state.playerEntity = pEnt;
-    state.opponentEntity = oEnt;
+    // 先加载玩家并立即登台，同时并行加载对手（告别漫长黑屏干等！）
+    const pPromise = loadCharacterEntity(pUrl, 1.66, (r) => { pProg = r; updateCombined(); }).then((pEnt) => {
+      disposeEntity(state.playerEntity, battleGroup);
+      state.playerEntity = pEnt;
+      pEnt.root.position.x = -1.24;
+      pEnt.root.rotation.y = pEnt.vrm ? -Math.PI * 0.58 : Math.PI * 0.42;
+      pEnt.rig.applyBodyPose(buildBattleIdlePose(0, true), 1.0, 60.0);
+      battleGroup.add(pEnt.root);
+      return pEnt;
+    });
 
-    // 左侧玩家面向右侧对手（+X）微朝镜头（+Z）；右侧对手面向左侧玩家（-X）微朝镜头（+Z）
-    pEnt.root.position.x = -1.24;
-    pEnt.root.rotation.y = pEnt.vrm ? -Math.PI * 0.58 : Math.PI * 0.42;
-    pEnt.rig.applyBodyPose(buildBattleIdlePose(0, true), 1.0, 60.0);
+    const oPromise = loadCharacterEntity(oUrl, 1.74, (r) => { oProg = r; updateCombined(); }).then((oEnt) => {
+      disposeEntity(state.opponentEntity, battleGroup);
+      state.opponentEntity = oEnt;
+      oEnt.root.position.x = 1.24;
+      oEnt.root.rotation.y = oEnt.vrm ? Math.PI * 0.58 : -Math.PI * 0.42;
+      oEnt.rig.applyBodyPose(buildBattleIdlePose(0, false), 1.0, 60.0);
+      battleGroup.add(oEnt.root);
+      return oEnt;
+    });
 
-    oEnt.root.position.x = 1.24;
-    oEnt.root.rotation.y = oEnt.vrm ? Math.PI * 0.58 : -Math.PI * 0.42;
-    oEnt.rig.applyBodyPose(buildBattleIdlePose(0, false), 1.0, 60.0);
-
-    battleGroup.add(pEnt.root);
-    battleGroup.add(oEnt.root);
+    await Promise.all([pPromise, oPromise]);
     window.parent?.postMessage({ type: 'UNITY_EVENT', event: 'BATTLE_READY' }, '*');
   } catch (err) {
     console.error('[ThreeStage] Load battle fighters failed:', err);
