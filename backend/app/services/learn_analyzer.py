@@ -139,7 +139,7 @@ class LearnAnalyzer:
 
             lex = CSL_LEXICON.get(gloss)
             tip = (
-                f"328 词双手模型辨识清晰（置信度 {int(round(conf * 100))}%），标准要点：{lex.motion}"
+                f"手语动作辨识清晰（匹配度 {int(round(conf * 100))}%），标准要点：{lex.motion}"
                 if lex
                 else f"动作边界清楚（识别词「{gloss}」），建议放慢关键定格手型 0.5 秒让五指轮廓更清晰。"
             )

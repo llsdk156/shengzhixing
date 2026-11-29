@@ -591,7 +591,7 @@ class _LearnLabPageState extends State<LearnLabPage> {
       children: [
         FilledButton(
           onPressed: _loading ? null : _pickAndAnalyzeVideo,
-          child: Text(_loading ? '328 词双手骨骼提取与切分中...' : '上传手势视频并逐势分析', maxLines: 1),
+          child: Text(_loading ? '手语动作提取与逐势分析中...' : '上传手势视频并逐势分析', maxLines: 1),
         ),
         if (_uploadError != null) ...[
           const SizedBox(height: AppSpacing.sm),
@@ -610,7 +610,7 @@ class _LearnLabPageState extends State<LearnLabPage> {
             child: Padding(
               padding: EdgeInsets.all(24),
               child: Text(
-                '上传一段真实手语短视频，后端将用 RTMPose 提取双手 42 关节点并由 328 词 Conformer 模型切分识别，逐段输出置信度与改进建议。',
+                '上传一段手语短视频，系统将自动提取双手动作轨迹并逐势切分识别，输出清晰度评估与改进建议。',
                 style: TextStyle(color: AppColors.inkSecondary, height: 1.5),
               ),
             ),
@@ -659,7 +659,7 @@ class _LearnLabPageState extends State<LearnLabPage> {
       children: [
         FilledButton(
           onPressed: _loading ? null : _pickAndDiagnoseImage,
-          child: Text(_loading ? 'RTMPose 21 点指关节分析中...' : '上传手势照片进行骨骼诊断', maxLines: 1),
+          child: Text(_loading ? '手势动作分析中...' : '上传手势照片进行骨骼诊断', maxLines: 1),
         ),
         if (_uploadError != null) ...[
           const SizedBox(height: AppSpacing.sm),

@@ -14,9 +14,12 @@ _flutter.loader.load({
       canvasKitBaseUrl: "canvaskit/"
     });
     if (window.__szxSetProgress) {
-      window.__szxSetProgress(95, "即将进入声之形...");
+      window.__szxSetProgress(92, "正在准备中文界面与手语主播...");
     }
     await appRunner.runApp();
+    if (document.fonts && document.fonts.ready) {
+      await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 4500))]);
+    }
     if (window.__szxHideSplash) {
       window.__szxHideSplash();
     }

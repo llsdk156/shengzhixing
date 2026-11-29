@@ -16,6 +16,9 @@
 
   <title>声之形</title>
   <link rel="manifest" href="manifest.json">
+  <!-- 首屏关键资源并行预热：字体与林清静帧在开屏页期间同步下完，避免进入后二次白屏/跳动 -->
+  <link rel="preload" href="assets/assets/fonts/NotoSansSC.ttf" as="fetch" crossorigin>
+  <link rel="preload" href="/api/digital-human/poster.png" as="image">
 
   <style>
     html, body {
@@ -109,9 +112,9 @@
     <div class="szx-card">
       <div class="szx-mark">声</div>
       <h1 class="szx-title">声之形</h1>
-      <p class="szx-sub">双向无障碍手语沟通与 315 词 AI 主播</p>
+      <p class="szx-sub">双向无障碍手语沟通与实时 AI 手语主播</p>
       <div class="szx-bar-track"><div class="szx-bar-fill" id="szx-bar"></div></div>
-      <div class="szx-status" id="szx-status">正在加载核心引擎（首次约 10~20 秒，加载后本地缓存秒开）</div>
+      <div class="szx-status" id="szx-status">正在加载核心引擎与字体（首次加载后本地永久缓存，下次秒开）</div>
     </div>
   </div>
 
@@ -144,11 +147,22 @@
         }, 320);
       };
 
-      // 兜底：一旦 Flutter 渲染出首帧节点即刻淡出开屏页
+      // 兜底：等待 Flutter 挂载且中文字体与首帧稳定后再淡出开屏页，彻底杜绝进入后二次加载跳动
+      var splashDismissed = false;
+      function safeHide() {
+        if (splashDismissed) return;
+        splashDismissed = true;
+        window.__szxHideSplash();
+      }
       var observer = new MutationObserver(function () {
         if (document.querySelector('flutter-view, flt-glass-pane')) {
-          setTimeout(window.__szxHideSplash, 120);
           observer.disconnect();
+          var fontWait = (document.fonts && document.fonts.ready)
+            ? Promise.race([document.fonts.ready, new Promise(function (r) { setTimeout(r, 4500); })])
+            : Promise.resolve();
+          fontWait.then(function () {
+            setTimeout(safeHide, 180);
+          });
         }
       });
       observer.observe(document.body, { childList: true, subtree: true });

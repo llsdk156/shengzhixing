@@ -207,7 +207,7 @@ class _LiveCommPageState extends State<LiveCommPage> {
           const <Map<String, dynamic>>[];
       final recMode = res['recognition_mode']?.toString() ?? '';
       final hands = (res['hands_detected'] as num?)?.toInt() ?? 1;
-      final modeLabel = recMode == 'dynamic_328' ? '328词动态' : '静态手形';
+      final modeLabel = (recMode == 'dynamic_sign' || recMode == 'dynamic_328') ? '动态手语' : '手势识别';
 
       if (newWords.isNotEmpty && mounted) {
         final now = DateTime.now();
@@ -244,6 +244,9 @@ class _LiveCommPageState extends State<LiveCommPage> {
           _selectedCandidateIdx = 0;
           _recognizedRawHint = '连贯识别 ${updatedStream.length} 词 · $modeLabel · $hands手';
         });
+        if (kIsWeb) {
+          postMessageToWebIframes({'type': 'SLR_RESULT_FEEDBACK', 'label': latestWord});
+        }
         HapticsService.newHearingCaption();
       }
     } catch (_) {

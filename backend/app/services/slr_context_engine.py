@@ -51,50 +51,65 @@ class HandGeometryRecognizer:
         wrist = landmarks[0]
         palm_scale = max(self._dist(wrist, landmarks[9]), 1e-4)
 
-        names = ["thumb", "index", "middle", "ring", "pinky"]
-        states: Dict[str, float] = {}
-        for name, tip_i, pip_i in zip(names, self.FINGER_TIPS, self.FINGER_PIPS):
+        # 大拇指独立外展几何判断（修复旧版 dist(wrist,4)-dist(wrist,3) 在握拳时仍误判伸直的缺陷）
+        d_thumb_pinky = self._dist(landmarks[4], landmarks[17]) / palm_scale
+        d_thumb_index = self._dist(landmarks[4], landmarks[5]) / palm_scale
+        d_thumb_mid = self._dist(landmarks[4], landmarks[9]) / palm_scale
+        thumb_score = 0.90 if (d_thumb_pinky > 0.74 and d_thumb_index > 0.42 and d_thumb_mid > 0.46) else 0.25
+
+        states: Dict[str, float] = {"thumb": round(thumb_score, 3)}
+        # 其余四指结合指尖/PIP 与 指尖/MCP 双比率判断，抗手掌俯仰倾斜干扰
+        finger_specs = [
+            ("index", 8, 6, 5),
+            ("middle", 12, 10, 9),
+            ("ring", 16, 14, 13),
+            ("pinky", 20, 18, 17),
+        ]
+        for name, tip_i, pip_i, mcp_i in finger_specs:
             d_tip = self._dist(wrist, landmarks[tip_i]) / palm_scale
-            d_pip = self._dist(wrist, landmarks[pip_i]) / palm_scale
-            states[name] = round(max(0.0, min(1.5, d_tip - d_pip + 0.5)), 3)
+            d_pip = max(self._dist(wrist, landmarks[pip_i]) / palm_scale, 1e-4)
+            d_mcp = max(self._dist(wrist, landmarks[mcp_i]) / palm_scale, 1e-4)
+            is_ext = (d_tip / d_pip > 1.10) and (d_tip / d_mcp > 1.28)
+            raw_val = max(0.0, min(1.5, d_tip - d_pip + 0.5))
+            states[name] = round(max(raw_val, 0.85) if is_ext else min(raw_val, 0.35), 3)
 
         states["pinch"] = round(self._dist(landmarks[4], landmarks[8]) / palm_scale, 3)
         states["palm_up"] = round((wrist[1] - landmarks[9][1]) / palm_scale, 3)
         return states
 
     def classify_frame(self, landmarks: List[List[float]]) -> Tuple[str, float]:
-        """高容错静态手形瞬时识别（12+ 种高频手势，允许 ±22° 手指角度与地域手语习惯微差）。"""
+        """高准确度静态手形瞬时识别（采用严格拇指外展 + 四指双比率几何判定，显著降低误识别）。"""
         st = self.extract_finger_states(landmarks)
         ext = {k: v > 0.56 for k, v in st.items() if k in ("thumb", "index", "middle", "ring", "pinky")}
-        extended_count = sum(1 for v in ext.values() if v)
+        four_count = sum(1 for k in ("index", "middle", "ring", "pinky") if ext[k])
 
-        if st["pinch"] < 0.38 and ext["middle"] and ext["ring"]:
-            return "没问题", 0.94
+        if st["pinch"] < 0.36 and ext["middle"] and ext["ring"] and ext["pinky"]:
+            return "没问题", 0.95
         if ext["thumb"] and ext["pinky"] and not ext["index"] and not ext["middle"] and not ext["ring"]:
-            return "手机", 0.92
+            return "手机", 0.93
         if ext["thumb"] and ext["index"] and ext["pinky"] and not ext["middle"] and not ext["ring"]:
-            return "爱", 0.93
+            return "爱", 0.94
         if ext["pinky"] and not ext["thumb"] and not ext["index"] and not ext["middle"] and not ext["ring"]:
-            return "星星", 0.90
+            return "星星", 0.91
         if ext["thumb"] and ext["index"] and not ext["middle"] and not ext["ring"] and not ext["pinky"]:
-            return "时间", 0.91
-        if ext["thumb"] and not ext["index"] and not ext["middle"] and not ext["ring"] and not ext["pinky"]:
-            return "谢谢", 0.92
+            return "时间", 0.92
+        if ext["thumb"] and four_count == 0:
+            return "谢谢", 0.94
         if ext["index"] and ext["middle"] and ext["ring"] and not ext["pinky"]:
-            return "水", 0.90
-        if not ext["thumb"] and ext["index"] and ext["middle"] and ext["ring"] and ext["pinky"]:
+            return "水", 0.92
+        if not ext["thumb"] and four_count == 4:
             return "春天", 0.91
         if ext["index"] and ext["middle"] and not ext["ring"] and not ext["pinky"]:
-            return "地铁", 0.90
+            return "地铁", 0.92
         if ext["index"] and not ext["middle"] and not ext["ring"] and not ext["pinky"]:
-            return "请问", 0.89
-        if extended_count >= 4:
+            return "请问", 0.91
+        if four_count == 4 and ext["thumb"]:
             if st["palm_up"] < -0.15:
-                return "请稍等", 0.88
-            return "你好", 0.93
-        if extended_count <= 1 and not ext["index"]:
-            return "稳", 0.89
-        return "请问", 0.78
+                return "请稍等", 0.90
+            return "你好", 0.95
+        if four_count == 0 and not ext["thumb"]:
+            return "稳", 0.92
+        return "", 0.0
 
     def classify_battle_gesture(self, landmarks: List[List[float]]) -> Dict:
         """活动二纯摄像头手势战斗识别：直接把真实 21 点手部骨骼映射为国标招式或动态语义特效词。"""
@@ -534,18 +549,19 @@ class SLRContextEngine:
         motion_energy, hands_seen = self._estimate_motion_energy(r_seq, l_seq)
         n_frames = max(len(r_seq), len(l_seq))
 
-        # 路径 A：328 词真实训练双手 Conformer + 原型库集成（动态动作、双手手势或 >=6 帧连续轨迹优先启用）
+        # 路径 A：动态双手时序模型（仅在真实高运动幅度且高置信度 >= 0.55 时采纳，严禁低置信随机词覆盖清晰手势！）
         top_predictions: List[Dict] = []
         use_dynamic = self.model_loaded and (
-            mode == "dynamic" or hands_seen == 2 or (n_frames >= 6 and motion_energy >= 0.45)
+            (hands_seen == 2 and n_frames >= 8)
+            or (mode == "dynamic" and n_frames >= 8 and motion_energy >= 0.55)
         )
         if use_dynamic:
             top_predictions = self.dynamic_model.predict_top_k(r_seq, l_seq, r_seq_m, l_seq_m, top_k=5)
 
-        # 若动态 328 模型给出了清晰高置信结果，优先采纳并结合语境纠偏
-        if top_predictions and (top_predictions[0]["confidence"] >= 0.34 or hands_seen == 2 or mode == "dynamic"):
+        dyn_conf = float(top_predictions[0]["confidence"]) if top_predictions else 0.0
+        if top_predictions and (dyn_conf >= 0.55 or (hands_seen == 2 and dyn_conf >= 0.44)):
             best_word = top_predictions[0]["word"]
-            best_conf = float(top_predictions[0]["confidence"])
+            best_conf = dyn_conf
             best_word, best_conf = self.apply_context_prior(best_word, best_conf, hearing_context)
             gloss_words = [best_word]
             full_glosses = prev_seq + gloss_words
@@ -563,35 +579,55 @@ class SLRContextEngine:
                 "engine": self.dynamic_model.version,
             }
 
-        # 路径 B：单手短停顿静态手势兜底（兼容 0.6s 静态保持与旧客户端单帧调用）
+        # 路径 B：高精准多帧多数投票几何手势识别（过滤过渡抖动帧，保证「你好/谢谢/没问题/请问/地铁/水/爱/稳」稳准识别）
         single_frames: List[List[List[float]]] = list(frames)
         if not single_frames and two_hand_frames:
-            for tf in two_hand_frames:
+            for tf in two_hand_frames[-12:]:
                 lm = tf.get("right") or tf.get("left")
                 if lm and len(lm) >= 21:
                     single_frames.append(lm)
 
-        raw_votes: List[Tuple[str, float]] = []
+        vote_counts: Dict[str, int] = {}
+        vote_conf_sum: Dict[str, float] = {}
         for frame in single_frames:
             word, conf = self.geom.classify_frame(frame)
+            if not word or conf < 0.50:
+                continue
             word, conf = self.apply_context_prior(word, conf, hearing_context)
-            raw_votes.append((word, conf))
+            vote_counts[word] = vote_counts.get(word, 0) + 1
+            vote_conf_sum[word] = vote_conf_sum.get(word, 0.0) + conf
 
         gloss_words: List[str] = []
-        confs: List[float] = []
-        for w, c in raw_votes:
-            if not gloss_words or gloss_words[-1] != w:
-                gloss_words.append(w)
-                confs.append(c)
-        avg_conf = round(float(np.mean(confs)) if confs else 0.0, 3)
+        avg_conf = 0.0
+        if vote_counts:
+            best_w = max(vote_counts.keys(), key=lambda w: (vote_counts[w], vote_conf_sum[w]))
+            gloss_words = [best_w]
+            avg_conf = round(vote_conf_sum[best_w] / vote_counts[best_w], 3)
+        elif top_predictions and dyn_conf >= 0.38:
+            best_w = top_predictions[0]["word"]
+            best_w, avg_conf = self.apply_context_prior(best_w, dyn_conf, hearing_context)
+            gloss_words = [best_w]
+            avg_conf = round(avg_conf, 3)
 
-        if not top_predictions and gloss_words:
-            top_predictions = [{"word": gloss_words[0], "confidence": avg_conf}]
-            if self.model_loaded:
-                dyn_extra = self.dynamic_model.predict_top_k(r_seq, l_seq, r_seq_m, l_seq_m, top_k=3)
-                for item in dyn_extra:
-                    if item["word"] != gloss_words[0]:
-                        top_predictions.append(item)
+        if gloss_words:
+            merged_top: List[Dict] = [{"word": gloss_words[0], "confidence": avg_conf}]
+            for item in top_predictions:
+                if item["word"] != gloss_words[0]:
+                    merged_top.append(item)
+            top_predictions = merged_top
+        else:
+            return {
+                "gloss_words": [],
+                "full_gloss_words": prev_seq,
+                "top_predictions": top_predictions[:3],
+                "candidates": [],
+                "confidence": 0.0,
+                "hands_detected": max(1, hands_seen),
+                "recognition_mode": "transition_ignored",
+                "motion_energy": round(motion_energy, 2),
+                "context_applied": bool(hearing_context),
+                "engine": self.dynamic_model.version if self.model_loaded else "mediapipe_geom_v3",
+            }
 
         full_glosses = prev_seq + gloss_words
         candidates = await speech_gateway.refine_sentence_with_llm(full_glosses, hearing_context)

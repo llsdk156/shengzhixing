@@ -112,6 +112,12 @@ def precompress_web_build() -> None:
         WEB_BUILD / "canvaskit" / "chromium" / "canvaskit.js",
         WEB_BUILD / "assets" / "assets" / "fonts" / "NotoSansSC.ttf",
         WEB_BUILD / "assets" / "fonts" / "MaterialIcons-Regular.otf",
+        WEB_BUILD / "mediapipe" / "vision_bundle.mjs",
+        WEB_BUILD / "mediapipe" / "wasm" / "vision_wasm_internal.wasm",
+        WEB_BUILD / "mediapipe" / "wasm" / "vision_wasm_internal.js",
+        WEB_BUILD / "mediapipe" / "wasm" / "vision_wasm_nosimd_internal.wasm",
+        WEB_BUILD / "mediapipe" / "wasm" / "vision_wasm_nosimd_internal.js",
+        WEB_BUILD / "mediapipe" / "models" / "hand_landmarker.task",
     ]
 
     tot_raw = 0
@@ -141,6 +147,8 @@ def pack_web_hotpatch() -> None:
             (ROOT / "backend" / "deploy" / "ecs_dual_server.py", "deploy/ecs_dual_server.py"),
             (ROOT / "backend" / "deploy" / "shengzhixing.service", "deploy/shengzhixing.service"),
             (ROOT / "backend" / "app" / "services" / "asr_service.py", "backend/app/services/asr_service.py"),
+            (ROOT / "backend" / "app" / "services" / "slr_context_engine.py", "backend/app/services/slr_context_engine.py"),
+            (ROOT / "backend" / "app" / "services" / "learn_analyzer.py", "backend/app/services/learn_analyzer.py"),
         ):
             tar.add(src, arcname=arc)
             cnt += 1
@@ -149,8 +157,10 @@ def pack_web_hotpatch() -> None:
             if not p.is_file():
                 continue
             rel = p.relative_to(WEB_BUILD).as_posix()
-            # 跳过未改动的 72MB 3D模型 和 26MB mediapipe（服务器上已经解压好了）
-            if rel.startswith(("three_stage/models/", "mediapipe/wasm/", "mediapipe/models/")):
+            # 跳过未改动的 72MB 3D模型与未压缩的原始 MediaPipe 大文件（保留 .br/.gz 预压缩提速文件！）
+            if rel.startswith("three_stage/models/"):
+                continue
+            if rel.startswith(("mediapipe/wasm/", "mediapipe/models/")) and not rel.endswith((".br", ".gz")):
                 continue
             # 跳过 Chrome/Edge/Safari 不使用的 skwasm/wimp/webparagraph 备用 wasm，节省热更新体积
             if rel.startswith("canvaskit/") and any(x in rel for x in ("skwasm", "webparagraph", "wimp")):

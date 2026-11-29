@@ -55,6 +55,13 @@ class _PrecompressedAndCacheASGI:
     def _cache_header_for(self, path_lower: str) -> bytes | None:
         if path_lower == "/" or path_lower.endswith((".html", ".js")):
             return b"no-cache, must-revalidate"
+        if path_lower.startswith((
+            "/api/digital-human/poster.png",
+            "/api/digital-human/idle.mp4",
+            "/api/digital-human/fast/",
+            "/api/digital-human/clip/",
+        )):
+            return b"public, max-age=604800"
         if path_lower.endswith(_IMMUTABLE_EXTS):
             return b"public, max-age=604800"
         return None

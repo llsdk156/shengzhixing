@@ -4,6 +4,7 @@ import '../theme/app_theme.dart';
 
 /// 非 Web 平台（Android / iOS）的轻量内嵌占位实现。
 void setWebIframesInteractive(bool interactive) {}
+void postMessageToWebIframes(Map<String, dynamic> message) {}
 
 Widget buildWebEmbedFrame({
   required String url,

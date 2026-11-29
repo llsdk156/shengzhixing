@@ -43,6 +43,16 @@ void setWebIframesInteractive(bool interactive) {
   }
 }
 
+/// 向已挂载的摄像头/手势 iframe 发送实时识别反馈消息（如在镜头 HUD 显示「✓ 已识别：你好」）。
+void postMessageToWebIframes(Map<String, dynamic> message) {
+  final jsPayload = message.jsify();
+  for (final el in _mountedIframes.toList()) {
+    try {
+      el.contentWindow?.postMessage(jsPayload, '*'.toJS);
+    } catch (_) {}
+  }
+}
+
 dynamic _deepNormalize(dynamic val) {
   if (val is Map) {
     return Map<String, dynamic>.fromEntries(
