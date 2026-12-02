@@ -11,7 +11,7 @@ Environment=SZX_HTTPS_PORT=8443
 Environment=SZX_SSL_CERT=/etc/ssl/shengzhixing/server.crt
 Environment=SZX_SSL_KEY=/etc/ssl/shengzhixing/server.key
 Environment=HF_ENDPOINT=https://hf-mirror.com
-Environment=SZX_ASR_ENGINE=sensevoice
+Environment=SZX_ASR_ENGINE=paraformer
 Environment=SZX_WHISPER_MODEL=base
 Environment=SZX_WHISPER_THREADS=2
 Environment=OMP_NUM_THREADS=2

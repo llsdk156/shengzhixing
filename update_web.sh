@@ -5,7 +5,7 @@ set -euo pipefail
 
 APP_DIR="/opt/shengzhixing"
 REPO="${SZX_GITHUB_REPO:-llsdk156/shengzhixing}"
-TAG="${SZX_RELEASE_TAG:-v1.0.4}"
+TAG="${SZX_RELEASE_TAG:-v1.0.5}"
 ASSET="shengzhixing_web_patch.tar.gz"
 RAW_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
 TMP_TAR="/tmp/${ASSET}"
@@ -21,7 +21,7 @@ if [ ! -d "$APP_DIR/backend" ]; then
 fi
 
 echo "============================================================"
-echo " 声之形 · v1.0.4 极速热更新（3D秒开压缩 + 教学视频手机直看 + 学习页林清秒播）"
+echo " 声之形 · v1.0.5 极速热更新（纯中文Paraformer+SileroVAD + 手势引擎国内CDN秒开防卡死）"
 echo " 承诺：只更新 /opt/shengzhixing，绝不触碰原有 80 端口项目！"
 echo "============================================================"
 
@@ -55,8 +55,8 @@ rm -f "$TMP_TAR"
 echo "[2/4] 安装 sherpa-onnx 高精度中文语音引擎（纯 CPU，~12MB）..."
 "$APP_DIR/venv/bin/pip" install "sherpa-onnx>=1.10.0" -i https://pypi.tuna.tsinghua.edu.cn/simple -q
 
-echo "[3/4] 预下载阿里通义 SenseVoiceSmall int8 中文普通话模型（155MB，仅首次下载一次）..."
-"$APP_DIR/venv/bin/python" -c "import sys; sys.path.insert(0, '$APP_DIR/backend'); from app.services.asr_service import local_asr_service; ok = local_asr_service.ensure_sensevoice_files(True); print('      SenseVoiceSmall 模型就绪:', ok)"
+echo "[3/4] 预下载阿里达摩院纯中文 Paraformer-zh int8 + Silero 神经降噪 VAD（~224MB，仅首次下载）..."
+"$APP_DIR/venv/bin/python" -c "import sys; sys.path.insert(0, '$APP_DIR/backend'); from app.services.asr_service import local_asr_service; ok = local_asr_service.ensure_paraformer_files(True); print('      Paraformer-zh + SileroVAD 模型就绪:', ok)"
 
 echo "[4/4] 更新守护进程配置并重启 shengzhixing（不动 80 端口原项目）..."
 cp "$APP_DIR/deploy/shengzhixing.service" /etc/systemd/system/shengzhixing.service

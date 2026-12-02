@@ -1,22 +1,24 @@
 /**
- * 声之形 · 高精度 WebAudio 16kHz PCM VAD 连续排队收音模块（零丢句、抗底噪、全浏览器兼容）
- * - 内置 FIFO `uploadQueue`（最多缓存 16 句待识别语音）：对方连续说第二句、第三句时绝不丢弃，严格按顺序逐句转写；
- * - 内置 500ms 前置环形预录缓存（绝不吞首字）+ 去直流偏置 + 自动人声增益归一化 + 自适应环境底噪门限；
- * - 检测到完整一句话并停顿 900ms 后，打包 16kHz 单声道 WAV 按序上传 `/api/live/asr`（SenseVoiceSmall 中文引擎），
- *   再经 `window.postMessage` 按序交给 Flutter 逐句排队演示手语（绝不中断当前正在比划的句子）。
+ * 声之形 · 专业级抗混叠 WebAudio 16kHz PCM VAD 连续排队收音模块
+ * - 音频链路：麦克风 -> 85Hz 高通滤波（滤除空调/桌面低频轰鸣）-> 7200Hz 低通抗混叠滤波（保真 z/c/s/zh/ch/sh/j/q/x 辅音）-> 线性插值重采样至 16kHz；
+ * - 杜绝“27倍噪声放大”：仅做去直流偏置与极温和限幅，不再暴力拉高底噪，彻底交给后端 Silero 神经网络 VAD + 阿里 Paraformer-zh 精准识别；
+ * - 内置 16 句 FIFO 排队上传队列 + 15 秒请求超时熔断（绝不因单次弱网卡死收音系统）。
  */
 (function () {
   const TARGET_SR = 16000;
-  const PRE_ROLL_SAMPLES = Math.round(TARGET_SR * 0.50);
-  const MIN_SPEECH_SAMPLES = Math.round(TARGET_SR * 0.40);
+  const PRE_ROLL_SAMPLES = Math.round(TARGET_SR * 0.42);
+  const MIN_SPEECH_SAMPLES = Math.round(TARGET_SR * 0.36);
   const MAX_SPEECH_MS = 12000;
-  const SILENCE_END_MS = 900;
+  const SILENCE_END_MS = 820;
   const MAX_UPLOAD_QUEUE = 16;
+  const FETCH_TIMEOUT_MS = 15000;
 
   let apiBase = '';
   let audioCtx = null;
   let mediaStream = null;
   let sourceNode = null;
+  let hpFilter = null;
+  let lpFilter = null;
   let procNode = null;
   let muteGain = null;
 
@@ -27,12 +29,13 @@
   let lastVoiceAt = 0;
   let loudBlocks = 0;
   let peakInUtterance = 0;
-  let noiseFloor = 0.010;
+  let rmsSumInUtterance = 0;
+  let rmsBlocksInUtterance = 0;
+  let noiseFloor = 0.008;
   let preRoll = new Float32Array(0);
   let speechChunks = [];
   let speechSampleCount = 0;
 
-  // FIFO 待上传识别队列：彻底解决连续说话时第二句被丢弃的问题！
   const uploadQueue = [];
   let uploading = false;
 
@@ -51,30 +54,25 @@
     } catch (_) {}
   }
 
-  function downsampleTo16k(input, inRate) {
+  // 线性插值抗失真降采样至 16kHz（前置 7200Hz 低通滤波已消除混叠）
+  function downsampleLinear16k(input, inRate) {
     if (inRate === TARGET_SR) return new Float32Array(input);
     const ratio = inRate / TARGET_SR;
-    const outLen = Math.max(1, Math.round(input.length / ratio));
+    const outLen = Math.max(1, Math.floor(input.length / ratio));
     const out = new Float32Array(outLen);
-    let offsetResult = 0;
-    let offsetBuffer = 0;
-    while (offsetResult < outLen) {
-      const nextOffsetBuffer = Math.min(input.length, Math.round((offsetResult + 1) * ratio));
-      let accum = 0;
-      let count = 0;
-      for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
-        accum += input[i];
-        count++;
-      }
-      out[offsetResult] = count > 0 ? accum / count : 0;
-      offsetResult++;
-      offsetBuffer = nextOffsetBuffer;
+    const maxIdx = input.length - 1;
+    for (let i = 0; i < outLen; i++) {
+      const srcPos = i * ratio;
+      const idx = Math.floor(srcPos);
+      const frac = srcPos - idx;
+      const s0 = input[idx];
+      const s1 = idx < maxIdx ? input[idx + 1] : s0;
+      out[i] = s0 + (s1 - s0) * frac;
     }
     return out;
   }
 
-  function encodeWav16kNormalized(chunks, totalSamples) {
-    // 合并 + 去直流偏置 + 温和峰值归一化（让轻声/远距普通话更清晰）
+  function encodeWav16kClean(chunks, totalSamples) {
     const mono = new Float32Array(totalSamples);
     let pos = 0;
     let sum = 0;
@@ -84,6 +82,7 @@
       for (let i = 0; i < ch.length; i++) sum += ch[i];
       pos += ch.length;
     }
+    // 仅去直流偏置 + 轻度安全限幅（最大 2.2x 温和增益，绝不暴力放大底噪！）
     const mean = totalSamples > 0 ? sum / totalSamples : 0;
     let peak = 0;
     for (let i = 0; i < totalSamples; i++) {
@@ -91,7 +90,7 @@
       const a = Math.abs(mono[i]);
       if (a > peak) peak = a;
     }
-    const gain = peak > 0.01 && peak < 0.72 ? Math.min(5.0, 0.78 / peak) : 1.0;
+    const gain = peak > 0.04 && peak < 0.45 ? Math.min(2.2, 0.65 / peak) : 1.0;
 
     const buffer = new ArrayBuffer(44 + totalSamples * 2);
     const view = new DataView(buffer);
@@ -150,12 +149,15 @@
         if (!speaking) {
           emitState('transcribing', uploadQueue.length > 0 ? `识别中（待识 ${uploadQueue.length} 句）` : '语音识别中...');
         }
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
         try {
           const fd = new FormData();
           fd.append('audio', item.blob, 'speech.wav');
           const resp = await fetch(apiBase.replace(/\/$/, '') + '/api/live/asr', {
             method: 'POST',
             body: fd,
+            signal: ctrl.signal,
           });
           if (resp.ok) {
             const data = await resp.json();
@@ -165,7 +167,9 @@
             }
           }
         } catch (err) {
-          console.warn('[SzxMicVad] ASR upload error:', err);
+          console.warn('[SzxMicVad] ASR upload notice:', err);
+        } finally {
+          clearTimeout(timer);
         }
       }
     } finally {
@@ -183,19 +187,21 @@
     const chunks = speechChunks;
     const count = speechSampleCount;
     const peak = peakInUtterance;
+    const avgRms = rmsBlocksInUtterance > 0 ? rmsSumInUtterance / rmsBlocksInUtterance : 0;
     speechChunks = [];
     speechSampleCount = 0;
     peakInUtterance = 0;
+    rmsSumInUtterance = 0;
+    rmsBlocksInUtterance = 0;
 
-    // 过滤极短响动或极微弱环境噪声
-    if (muted || count < MIN_SPEECH_SAMPLES || peak < 0.032 || !apiBase) {
+    if (muted || count < MIN_SPEECH_SAMPLES || peak < 0.032 || avgRms < 0.009 || !apiBase) {
       if (!uploading) {
         emitState(muted ? 'muted' : 'listening', '');
       }
       return;
     }
 
-    const wavBlob = encodeWav16kNormalized(chunks, count);
+    const wavBlob = encodeWav16kClean(chunks, count);
     if (uploadQueue.length >= MAX_UPLOAD_QUEUE) {
       uploadQueue.shift();
     }
@@ -280,16 +286,30 @@
         try { await audioCtx.resume(); } catch (_) {}
       }
       sourceNode = audioCtx.createMediaStreamSource(mediaStream);
-      procNode = audioCtx.createScriptProcessor(4096, 1, 1);
+
+      // 专业语音预处理滤波链：85Hz 高通去低频噪声 + 7200Hz 低通抗 16kHz 降采样混叠失真！
+      hpFilter = audioCtx.createBiquadFilter();
+      hpFilter.type = 'highpass';
+      hpFilter.frequency.value = 85;
+      hpFilter.Q.value = 0.7;
+
+      lpFilter = audioCtx.createBiquadFilter();
+      lpFilter.type = 'lowpass';
+      lpFilter.frequency.value = 7200;
+      lpFilter.Q.value = 0.7;
+
+      procNode = audioCtx.createScriptProcessor(2048, 1, 1);
       muteGain = audioCtx.createGain();
       muteGain.gain.value = 0;
 
       const inRate = audioCtx.sampleRate || 48000;
-      noiseFloor = 0.010;
+      noiseFloor = 0.008;
       preRoll = new Float32Array(0);
       speechChunks = [];
       speechSampleCount = 0;
       peakInUtterance = 0;
+      rmsSumInUtterance = 0;
+      rmsBlocksInUtterance = 0;
       speaking = false;
       loudBlocks = 0;
       running = true;
@@ -301,11 +321,13 @@
           speechChunks = [];
           speechSampleCount = 0;
           peakInUtterance = 0;
+          rmsSumInUtterance = 0;
+          rmsBlocksInUtterance = 0;
           loudBlocks = 0;
           return;
         }
         const raw = ev.inputBuffer.getChannelData(0);
-        const pcm = downsampleTo16k(raw, inRate);
+        const pcm = downsampleLinear16k(raw, inRate);
         let sumSq = 0;
         let blockPeak = 0;
         for (let i = 0; i < pcm.length; i++) {
@@ -316,17 +338,19 @@
         }
         const rms = Math.sqrt(sumSq / Math.max(1, pcm.length));
         const now = performance.now();
-        const threshold = Math.max(0.018, Math.min(0.060, noiseFloor * 2.7));
+        const threshold = Math.max(0.016, Math.min(0.055, noiseFloor * 2.6));
 
         if (!speaking) {
           appendPreRoll(pcm);
-          if (rms > threshold && blockPeak > 0.032) {
+          if (rms > threshold && blockPeak > 0.030) {
             loudBlocks += 1;
-            if (loudBlocks >= 3) {
+            if (loudBlocks >= 4) {
               speaking = true;
               speechStartAt = now;
               lastVoiceAt = now;
               peakInUtterance = blockPeak;
+              rmsSumInUtterance = rms;
+              rmsBlocksInUtterance = 1;
               speechChunks = preRoll.length > 0 ? [preRoll, pcm] : [pcm];
               speechSampleCount = preRoll.length + pcm.length;
               preRoll = new Float32Array(0);
@@ -334,13 +358,15 @@
             }
           } else {
             loudBlocks = 0;
-            noiseFloor = Math.max(0.006, Math.min(0.026, noiseFloor * 0.94 + rms * 0.06));
+            noiseFloor = Math.max(0.005, Math.min(0.024, noiseFloor * 0.95 + rms * 0.05));
           }
         } else {
           speechChunks.push(pcm);
           speechSampleCount += pcm.length;
           if (blockPeak > peakInUtterance) peakInUtterance = blockPeak;
-          if (rms > threshold * 0.72) {
+          rmsSumInUtterance += rms;
+          rmsBlocksInUtterance += 1;
+          if (rms > threshold * 0.70) {
             lastVoiceAt = now;
           }
           if (now - lastVoiceAt >= SILENCE_END_MS || now - speechStartAt >= MAX_SPEECH_MS) {
@@ -349,7 +375,9 @@
         }
       };
 
-      sourceNode.connect(procNode);
+      sourceNode.connect(hpFilter);
+      hpFilter.connect(lpFilter);
+      lpFilter.connect(procNode);
       procNode.connect(muteGain);
       muteGain.connect(audioCtx.destination);
       emitState(muted ? 'muted' : 'listening', '');
@@ -372,12 +400,16 @@
     speechChunks = [];
     speechSampleCount = 0;
     peakInUtterance = 0;
+    rmsSumInUtterance = 0;
+    rmsBlocksInUtterance = 0;
     preRoll = new Float32Array(0);
     if (speechRec) {
       try { speechRec.stop(); } catch (_) {}
       speechRec = null;
     }
     try { if (procNode) procNode.disconnect(); } catch (_) {}
+    try { if (lpFilter) lpFilter.disconnect(); } catch (_) {}
+    try { if (hpFilter) hpFilter.disconnect(); } catch (_) {}
     try { if (sourceNode) sourceNode.disconnect(); } catch (_) {}
     try { if (muteGain) muteGain.disconnect(); } catch (_) {}
     try {
@@ -387,6 +419,8 @@
     } catch (_) {}
     try { if (audioCtx) audioCtx.close(); } catch (_) {}
     procNode = null;
+    lpFilter = null;
+    hpFilter = null;
     sourceNode = null;
     muteGain = null;
     mediaStream = null;
@@ -401,6 +435,8 @@
       speechChunks = [];
       speechSampleCount = 0;
       peakInUtterance = 0;
+      rmsSumInUtterance = 0;
+      rmsBlocksInUtterance = 0;
       loudBlocks = 0;
       emitState('muted', '播报防回声中');
     } else if (running && !uploading) {

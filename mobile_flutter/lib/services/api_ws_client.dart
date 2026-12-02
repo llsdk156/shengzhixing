@@ -53,16 +53,22 @@ class ApiWsClient {
 
   final http.Client _http = http.Client();
 
-  Future<Map<String, dynamic>> postJson(String path, Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> postJson(
+    String path,
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     if (isStandaloneCloud) {
       return StandaloneCloudEngine.instance.handlePost(path, body);
     }
     try {
-      final resp = await _http.post(
-        Uri.parse('$baseUrl$path'),
-        headers: {'Content-Type': 'application/json; charset=utf-8'},
-        body: jsonEncode(body),
-      );
+      final resp = await _http
+          .post(
+            Uri.parse('$baseUrl$path'),
+            headers: {'Content-Type': 'application/json; charset=utf-8'},
+            body: jsonEncode(body),
+          )
+          .timeout(timeout);
       final decoded = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       if (resp.statusCode >= 400) {
         throw ApiException(resp.statusCode, _extractDetail(decoded));
@@ -78,12 +84,15 @@ class ApiWsClient {
     }
   }
 
-  Future<Map<String, dynamic>> getJson(String path) async {
+  Future<Map<String, dynamic>> getJson(
+    String path, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     if (isStandaloneCloud) {
       return StandaloneCloudEngine.instance.handleGet(path);
     }
     try {
-      final resp = await _http.get(Uri.parse('$baseUrl$path'));
+      final resp = await _http.get(Uri.parse('$baseUrl$path')).timeout(timeout);
       final decoded = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       if (resp.statusCode >= 400) {
         throw ApiException(resp.statusCode, _extractDetail(decoded));

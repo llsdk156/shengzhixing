@@ -80,6 +80,7 @@ class _LiveCommPageState extends State<LiveCommPage> {
   String _lastAppendedWord = '';
   DateTime _lastAppendedAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _slrInFlight = false;
+  DateTime _slrInFlightSince = DateTime.fromMillisecondsSinceEpoch(0);
   String _aiVoiceId = 'zh-CN-XiaoxiaoNeural'; // zh-CN-XiaoxiaoNeural (AI女声) | zh-CN-YunxiNeural (AI男声)
   String _lastSpokenText = '';
 
@@ -179,8 +180,12 @@ class _LiveCommPageState extends State<LiveCommPage> {
     String mode = 'auto',
     bool isManual = false,
   }) async {
-    if (_slrInFlight) return;
+    // 防卡死看门狗：若上一请求超 9 秒未回包则自动解锁，绝不永久锁死手势识别！
+    if (_slrInFlight && DateTime.now().difference(_slrInFlightSince).inSeconds < 9) {
+      return;
+    }
     _slrInFlight = true;
+    _slrInFlightSince = DateTime.now();
     try {
       final frame = lmRaw
           .map((pt) => (pt as List).map((v) => (v as num).toDouble()).toList())
@@ -194,7 +199,11 @@ class _LiveCommPageState extends State<LiveCommPage> {
         'hearing_context': _hearingTranscript,
         'previous_glosses': prevSnapshot,
       };
-      final res = await _api.postJson('/api/live/recognize-gesture', payload);
+      final res = await _api.postJson(
+        '/api/live/recognize-gesture',
+        payload,
+        timeout: const Duration(seconds: 8),
+      );
       final newWords = (res['gloss_words'] as List?)
               ?.map((e) => e.toString().trim())
               .where((w) => w.isNotEmpty)
