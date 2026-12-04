@@ -35,7 +35,7 @@ from app.services.learn_analyzer import learn_analyzer
 from app.services.moderation_gateway import moderation_gateway
 from app.services.slr_context_engine import slr_context_engine
 from app.services.speech_and_gloss import gloss_translator, speech_gateway
-from app.services.vision_hand_extractor import vision_hand_extractor
+from app.services.vision_hand_extractor import render_hand_skeleton_overlay, vision_hand_extractor
 
 
 @asynccontextmanager
@@ -394,35 +394,72 @@ async def learn_upload_image_diagnose(
     image: UploadFile = File(...),
     target_gloss: Optional[str] = Form(None),
 ) -> Dict:
-    """真实图片上传 21 点双手骨骼提取 + 逐指姿态纠错诊断（纯 CPU RTMPose-hand5，零占位数据）。"""
+    """真实图片上传 21 点双手骨骼提取 + 逐指姿态纠错诊断 + 骨骼标注图可视化回传。"""
     img_bytes = await image.read()
-    extracted = vision_hand_extractor.extract_hands_from_image_bytes(img_bytes)
+    extracted = vision_hand_extractor.extract_hands_from_image_bytes(img_bytes, keep_bgr=True)
     if not extracted.get("ok"):
         raise HTTPException(status_code=400, detail=extracted.get("error", "图片识别失败"))
     primary = extracted.get("primary")
     if not primary:
         raise HTTPException(status_code=422, detail="未在照片中检测到清晰手部，请确保五指完整清晰且光线充足。")
     diag = learn_analyzer.diagnose_single_image(primary, target_gloss)
+    bgr = extracted.get("bgr")
+    if bgr is not None:
+        diag["annotated_image_b64"] = render_hand_skeleton_overlay(
+            bgr,
+            right_lm=extracted.get("right"),
+            left_lm=extracted.get("left"),
+            highlight_finger=diag.get("deviation_finger_key"),
+            warn_fingers=diag.get("warn_finger_keys"),
+            max_side=560,
+            jpeg_quality=80,
+        )
+    else:
+        diag["annotated_image_b64"] = ""
     diag["extracted_hands"] = (1 if extracted.get("right") else 0) + (1 if extracted.get("left") else 0)
+    diag["hand_confidence"] = round(float(extracted.get("hand_conf", 0.0)), 3)
     diag["source_mode"] = "real_rtmpose_hand5"
     return diag
 
 
 @app.post("/api/learn/upload-video-analyze")
 async def learn_upload_video_analyze(video: UploadFile = File(...)) -> Dict:
-    """真实手语视频上传双手骨骼提取 + 328 词时序切分识别（纯 CPU RTMPose + Conformer，零占位数据）。"""
+    """真实手语视频上传双手骨骼提取 + 逐势切分识别 + 每段峰值关键帧骨骼标注图回传。"""
     vid_bytes = await video.read()
-    extracted = vision_hand_extractor.extract_hands_from_video_bytes(vid_bytes, filename=video.filename or "upload.mp4")
+    extracted = vision_hand_extractor.extract_hands_from_video_bytes(
+        vid_bytes,
+        filename=video.filename or "upload.mp4",
+        keep_frames_bgr=True,
+    )
     if not extracted.get("ok"):
         raise HTTPException(status_code=400, detail=extracted.get("error", "视频解析失败"))
     if extracted.get("detected_hand_frames", 0) < 3:
         raise HTTPException(status_code=422, detail="未在视频中检测到足够清晰的手部动作，请将镜头对准上半身与双手后重传。")
+    two_hand_frames = extracted.get("two_hand_frames", [])
+    frames_bgr = extracted.get("frames_bgr", [])
     res = learn_analyzer.analyze_video_trajectory(
         frame_landmarks=extracted.get("primary_frames", []),
-        fps=float(extracted.get("fps", 10.0)),
-        two_hand_frames=extracted.get("two_hand_frames", []),
+        fps=float(extracted.get("fps", 5.5)),
+        two_hand_frames=two_hand_frames,
         aspect_ratio=float(extracted.get("aspect", 4.0 / 3.0)),
+        hand_scores=extracted.get("hand_scores", []),
+        duration_sec=float(extracted.get("duration_sec", 0.0)),
     )
+    # 为每个切分出的手势片段注入峰值清晰帧的 21/42 点骨骼标注缩略图
+    for seg in res.get("segments", []):
+        pf = int(seg.get("peak_frame", 0))
+        if 0 <= pf < len(frames_bgr) and 0 <= pf < len(two_hand_frames):
+            tf = two_hand_frames[pf]
+            seg["keyframe_b64"] = render_hand_skeleton_overlay(
+                frames_bgr[pf],
+                right_lm=tf.get("right"),
+                left_lm=tf.get("left"),
+                max_side=360,
+                jpeg_quality=76,
+            )
+        else:
+            seg["keyframe_b64"] = ""
+    res["hand_coverage_pct"] = int(extracted.get("hand_coverage_pct", res.get("hand_coverage_pct", 0)))
     res["source_mode"] = "real_rtmpose_conformer_328"
     return res
 

@@ -84,7 +84,7 @@ class _PrecompressedAndCacheASGI:
             rel = raw_path.lstrip("/")
             if rel and ".." not in rel:
                 orig = (self.web_root / rel).resolve()
-                if str(orig).startswith(str(self.web_root)) and orig.is_file():
+                if str(orig).startswith(str(self.web_root)):
                     req_headers = {k.lower(): v for k, v in scope.get("headers", [])}
                     ae = req_headers.get(b"accept-encoding", b"").decode("latin1").lower()
                     enc = None

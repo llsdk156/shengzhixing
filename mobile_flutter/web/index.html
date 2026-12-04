@@ -153,6 +153,12 @@
         if (splashDismissed) return;
         splashDismissed = true;
         window.__szxHideSplash();
+        // 首屏完全就绪 1.2 秒后在后台静默预热单例手势引擎（IndexedDB 二次 0.3s 秒载，点开摄像头零等待！）
+        setTimeout(function () {
+          if (window.__szxHandEngine && window.__szxHandEngine.prewarm) {
+            window.__szxHandEngine.prewarm();
+          }
+        }, 1200);
       }
       var observer = new MutationObserver(function () {
         if (document.querySelector('flutter-view, flt-glass-pane')) {
@@ -174,6 +180,7 @@
       }
     })();
   </script>
+  <script src="mediapipe/hand_engine_host.js"></script>
   <script src="audio_vad_recorder.js"></script>
   <script src="flutter_bootstrap.js" async></script>
 </body>

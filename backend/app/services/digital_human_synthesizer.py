@@ -42,7 +42,8 @@ DH_INDEX_PATH = DH_ROOT / "index.json"
 DH_IDLE_576_PATH = DH_ROOT / "idle_576.mp4"
 DH_IDLE_HQ_PATH = DH_ROOT / "idle_hq.mp4"
 DH_IDLE_PATH = DH_IDLE_576_PATH
-DH_POSES_INDEX_PATH = DATA_DIR / "ai_anchor_poses" / "pose_index.json"
+DH_POSES_V2_INDEX_PATH = DATA_DIR / "ai_anchor_poses_v2" / "pose_index.json"
+DH_POSES_INDEX_PATH = DH_POSES_V2_INDEX_PATH if DH_POSES_V2_INDEX_PATH.exists() else (DATA_DIR / "ai_anchor_poses" / "pose_index.json")
 DH_REF_PNG = DH_ROOT / "ref_female_01_576.png"
 
 for _d in (DH_ROOT, DH_CLIPS_DIR, DH_FAST_DIR, DH_CACHE_DIR):
@@ -75,15 +76,28 @@ SYNONYM_MAP: Dict[str, List[str]] = {
     "公交车": ["乘车"],
     "向前走": ["一直", "走"],
     "直走": ["一直", "走"],
-    "左转": ["转弯"],
+    "左转": ["左边", "转弯"],
     "右转": ["转弯"],
-    "喝水": ["喝"],
+    "喝水": ["喝", "水"],
     "看书": ["读书"],
     "拜拜": ["再见"],
     "咱们": ["我们"],
     "您": ["你"],
     "贵姓": ["名字"],
     "姓名": ["名字"],
+    "洗手间": ["卫生间"],
+    "厕所": ["卫生间"],
+    "难受": ["不舒服"],
+    "头疼": ["头痛"],
+    "疼": ["痛"],
+    "开水": ["热水"],
+    "温水": ["热水"],
+    "帮帮我": ["帮我"],
+    "焦虑": ["紧张"],
+    "沮丧": ["失望"],
+    "愤怒": ["生气"],
+    "大海": ["海"],
+    "河流": ["江"],
     "老师好": ["老师", "好"],
     "早上好": ["早上", "好"],
     "晚上好": ["晚上", "好"],

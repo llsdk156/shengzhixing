@@ -177,41 +177,45 @@
       [13,17],[17,18],[18,19],[19,20],[0,17],
     ];
 
-    // 移动端彻底杜绝 Android WebView / 夸克 GPU WebGL 纹理泄漏卡死：
-    // 1) 手机端强制 XNNPACK CPU WASM（零 WebGL 上下文丢失，连续运行数小时不发热不卡顿）；
-    // 2) 严格限频 10 FPS (~100ms 间隔) + 320x240 轻量化输入，CPU/内存占用降低 6 倍；
-    // 3) 阿里杭州 CDN (npmmirror) + CacheStorage 持久化缓存，首次仅 2~4 秒，二次 0.2 秒秒开！
+    // 移动端彻底杜绝 Android WebView / 夸克 GPU WebGL 纹理泄漏卡死，并复用顶层单例子引擎：
+    // 1) 共享 window.parent.__szxHandEngine 单例：切标签 / 重进页面永不销毁重建，二次开启 <50ms 秒进！
+    // 2) IndexedDB 持久化缓存 hand_landmarker.task + vision_wasm_internal.wasm，刷新页面零流量 0.3s 本地直载；
+    // 3) 手机端强制 XNNPACK CPU WASM + 10 FPS 限频 + 320x240 输入，持久运行不发热不卡死。
     const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile|Quark|MiuiBrowser/i.test(navigator.userAgent || '');
     const DETECT_INTERVAL_MS = IS_MOBILE ? 105 : 85;
-    const MODEL_CACHE_NAME = 'szx-mediapipe-model-v2';
-    const MODEL_CACHE_KEY = 'https://szx.local/hand_landmarker.task';
 
-    const MODEL_URLS = [
-      'https://gh-proxy.com/https://github.com/llsdk156/shengzhixing/releases/download/v1.0.5/hand_landmarker.task',
-      'https://hk.gh-proxy.com/https://github.com/llsdk156/shengzhixing/releases/download/v1.0.5/hand_landmarker.task',
-      './models/hand_landmarker.task',
-    ];
+    function getSharedEngine() {
+      try {
+        if (window.parent && window.parent !== window && window.parent.__szxHandEngine) {
+          return window.parent.__szxHandEngine;
+        }
+      } catch (_) {}
+      if (window.__szxHandEngine) return window.__szxHandEngine;
+      return null;
+    }
 
-    const VISION_SOURCES = [
-      {
-        label: '国内高速源',
-        bundle: 'https://registry.npmmirror.com/@mediapipe/tasks-vision/0.10.14/files/vision_bundle.mjs',
-        wasm: 'https://registry.npmmirror.com/@mediapipe/tasks-vision/0.10.14/files/wasm',
-      },
-      {
-        label: '本站源',
-        bundle: './vision_bundle.mjs',
-        wasm: './wasm',
-      },
-    ];
+    async function ensureSharedEngineObject() {
+      const existing = getSharedEngine();
+      if (existing) return existing;
+      // 仅当脱离主页面独立打开本 iframe 时按需加载宿主引擎脚本
+      await new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = './hand_engine_host.js';
+        s.onload = () => resolve();
+        s.onerror = (e) => reject(e);
+        document.head.appendChild(s);
+      });
+      return getSharedEngine();
+    }
 
-    let handLandmarker = null;
+    let sharedEngine = getSharedEngine();
+    let engineReady = false;
     let modelLoading = false;
+    let unsubProgress = null;
     let cameraReady = false;
     let cameraStream = null;
     let rafId = 0;
     let lastDetectWallMs = 0;
-    let lastDetectTs = 0;
     let consecutiveErrors = 0;
     let stableGesture = '';
     let holdStartMs = 0;
@@ -357,143 +361,61 @@
       }
     });
 
-    async function fetchModelBytesWithCache() {
-      // 1. 优先从浏览器持久化 CacheStorage 秒读（二次开启 0.2s，零流量！）
-      try {
-        if ('caches' in window) {
-          const cache = await caches.open(MODEL_CACHE_NAME);
-          const hit = await cache.match(MODEL_CACHE_KEY);
-          if (hit) {
-            hudLabel.textContent = '从本地缓存秒载手势引擎...';
-            const buf = await hit.arrayBuffer();
-            if (buf && buf.byteLength > 2000000) {
-              return new Uint8Array(buf);
-            }
-          }
-        }
-      } catch (_) {}
-
-      // 2. 首次优先走高速国内加速源下载并实时展示百分比，失败自动兜底回本站
-      for (const url of MODEL_URLS) {
-        const ctrl = new AbortController();
-        const connectTimer = setTimeout(() => ctrl.abort(), 12000);
-        try {
-          const resp = await fetch(url, { signal: ctrl.signal, mode: 'cors' });
-          clearTimeout(connectTimer);
-          if (!resp.ok) continue;
-          const total = Number(resp.headers.get('content-length') || 0);
-          let bytes;
-          if (resp.body && resp.body.getReader) {
-            const reader = resp.body.getReader();
-            const chunks = [];
-            let loaded = 0;
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              chunks.push(value);
-              loaded += value.byteLength;
-              if (total > 0) {
-                const pct = Math.min(99, Math.round((loaded / total) * 100));
-                chargeFill.style.width = `${pct}%`;
-                hudLabel.textContent = `首次载入手势模型 ${pct}%（载入后本地永久缓存秒开）`;
-              } else {
-                const mb = (loaded / 1048576).toFixed(1);
-                hudLabel.textContent = `首次载入手势模型 ${mb} MB...`;
-              }
-            }
-            bytes = new Uint8Array(loaded);
-            let off = 0;
-            for (const c of chunks) {
-              bytes.set(c, off);
-              off += c.byteLength;
-            }
-          } else {
-            bytes = new Uint8Array(await resp.arrayBuffer());
-          }
-          if (bytes.byteLength < 2000000) continue;
-
-          // 写入持久化 CacheStorage，下次打开 0.2s 秒进！
-          try {
-            if ('caches' in window) {
-              const cache = await caches.open(MODEL_CACHE_NAME);
-              await cache.put(MODEL_CACHE_KEY, new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream' } }));
-            }
-          } catch (_) {}
-          return bytes;
-        } catch (_) {
-          clearTimeout(connectTimer);
-        }
+    function applyReadyUI() {
+      engineReady = true;
+      consecutiveErrors = 0;
+      chargeFill.style.width = '0%';
+      badgeDot.style.background = '#3EE6C4';
+      badgeText.textContent = (mode === 'battle' || mode === 'coach') ? '等待举手出招' : '手语识别就绪';
+      hudLabel.textContent = (mode === 'battle' || mode === 'coach')
+        ? '请将右手举入画面中央，稳住手势出招'
+        : '伸手入镜稳住 0.6 秒，即可准确识别手语';
+      if (!cameraReady) {
+        startBtn.textContent = (mode === 'battle' || mode === 'coach')
+          ? '开启摄像头出招（秒开）'
+          : '开启摄像头识别手语（秒开）';
       }
-      throw new Error('All model download mirrors failed');
     }
 
-    async function loadHandModelAsync() {
-      if (handLandmarker || modelLoading) return;
+    async function loadHandModelAsync(forceRecover = false) {
+      if (engineReady && !forceRecover) {
+        applyReadyUI();
+        return;
+      }
+      if (modelLoading) return;
       modelLoading = true;
       badgeDot.style.background = '#FBBF24';
       badgeText.textContent = '载入手势引擎...';
-      hudLabel.textContent = '正在高速载入手势引擎（首次仅需几秒）...';
       try {
-        // 并行准备模型字节流与 WASM 运行时
-        const modelPromise = fetchModelBytesWithCache();
+        sharedEngine = await ensureSharedEngineObject();
+        if (!sharedEngine) throw new Error('Shared hand engine unavailable');
 
-        let FilesetResolver = null;
-        let HandLandmarker = null;
-        let vision = null;
-
-        for (const src of VISION_SOURCES) {
-          try {
-            const mod = await Promise.race([
-              import(src.bundle),
-              new Promise((_, rej) => setTimeout(() => rej(new Error('bundle_timeout')), 8000)),
-            ]);
-            FilesetResolver = mod.FilesetResolver;
-            HandLandmarker = mod.HandLandmarker;
-            vision = await Promise.race([
-              FilesetResolver.forVisionTasks(src.wasm),
-              new Promise((_, rej) => setTimeout(() => rej(new Error('wasm_timeout')), 15000)),
-            ]);
-            if (vision) break;
-          } catch (_) {
-            vision = null;
+        if (unsubProgress) {
+          try { unsubProgress(); } catch (_) {}
+          unsubProgress = null;
+        }
+        unsubProgress = sharedEngine.subscribe((st) => {
+          if (st.state === 'ready') {
+            applyReadyUI();
+          } else if (st.state === 'loading') {
+            if (st.pct > 0 && st.pct < 100) {
+              chargeFill.style.width = `${st.pct}%`;
+            }
+            if (cameraReady) {
+              hudLabel.textContent = st.text || '正在高速载入手势引擎...';
+            }
           }
-        }
-        if (!vision || !HandLandmarker) {
-          throw new Error('Failed to load WASM runtime');
-        }
+        });
 
-        const modelBytes = await modelPromise;
-        hudLabel.textContent = '正在启动手势识别器...';
-
-        // 手机端强制 CPU (XNNPACK SIMD WASM)，彻底杜绝安卓 GPU WebGL 泄漏与运行几十秒后卡死！
-        const preferredDelegates = IS_MOBILE ? ['CPU'] : ['GPU', 'CPU'];
-        let created = null;
-        for (const del of preferredDelegates) {
-          try {
-            created = await HandLandmarker.createFromOptions(vision, {
-              baseOptions: { modelAssetBuffer: modelBytes.slice(), delegate: del },
-              runningMode: 'VIDEO',
-              numHands: 2,
-              minHandDetectionConfidence: 0.48,
-              minHandPresenceConfidence: 0.48,
-              minTrackingConfidence: 0.48,
-            });
-            break;
-          } catch (_) {
-            created = null;
-          }
+        if (forceRecover) {
+          await sharedEngine.recover();
+        } else {
+          await sharedEngine.ensureReady();
         }
-        if (!created) throw new Error('HandLandmarker creation failed');
-        handLandmarker = created;
-        consecutiveErrors = 0;
-        chargeFill.style.width = '0%';
-        badgeDot.style.background = '#3EE6C4';
-        badgeText.textContent = (mode === 'battle' || mode === 'coach') ? '等待举手出招' : '手语识别就绪';
-        hudLabel.textContent = (mode === 'battle' || mode === 'coach')
-          ? '请将右手举入画面中央，稳住手势出招'
-          : '伸手入镜稳住 0.6 秒，即可准确识别手语';
+        applyReadyUI();
       } catch (err) {
         console.warn('[HandTracker] model load error:', err);
+        engineReady = false;
         badgeDot.style.background = '#EF4444';
         badgeText.textContent = '模型载入重试';
         hudLabel.textContent = '点右侧按钮重新载入手势模型';
@@ -504,12 +426,35 @@
           emitNowBtn.onclick = () => {
             if (twoHandBuf.length >= 2) emitGestureSequence('manual', stableGesture);
           };
-          loadHandModelAsync();
+          loadHandModelAsync(true);
         };
       } finally {
         modelLoading = false;
       }
     }
+
+    // iframe 挂载即后台静默接入顶层单例预热，用户点击“开启摄像头”时直接 0ms 秒开！
+    (async () => {
+      try {
+        const eng = await ensureSharedEngineObject();
+        if (!eng) return;
+        sharedEngine = eng;
+        if (eng.getStatus().ready) {
+          applyReadyUI();
+        } else {
+          unsubProgress = eng.subscribe((st) => {
+            if (st.state === 'ready') {
+              applyReadyUI();
+            } else if (!cameraReady && st.state === 'loading' && st.pct > 0) {
+              startBtn.textContent = (mode === 'battle' || mode === 'coach')
+                ? `开启摄像头出招（预热 ${st.pct}%）`
+                : `开启摄像头识别手语（预热 ${st.pct}%）`;
+            }
+          });
+          eng.prewarm();
+        }
+      } catch (_) {}
+    })();
 
     async function startCameraAndTracker() {
       startBtn.disabled = true;
@@ -567,7 +512,7 @@
 
     function loop(now) {
       rafId = requestAnimationFrame(loop);
-      if (document.hidden || !cameraReady || !handLandmarker || video.readyState < 2 || video.paused) return;
+      if (document.hidden || !cameraReady || !engineReady || !sharedEngine || video.readyState < 2 || video.paused) return;
 
       // 严格节流至 10~12 FPS，彻底消除手机发热、内存飙升与卡顿假死！
       if (now - lastDetectWallMs < DETECT_INTERVAL_MS) return;
@@ -578,23 +523,18 @@
         canvas.height = video.videoHeight || 240;
       }
 
-      // 强制严格单调递增整数时间戳，彻底杜绝 MediaPipe detectForVideo 时间戳异常崩溃！
-      const ts = Math.max(lastDetectTs + 1, Math.floor(now));
-      lastDetectTs = ts;
-
       let res = null;
       try {
-        res = handLandmarker.detectForVideo(video, ts);
+        res = sharedEngine.detectForVideo(video, now);
         consecutiveErrors = 0;
       } catch (err) {
         consecutiveErrors += 1;
         console.warn('[HandTracker] frame recover:', err);
         if (consecutiveErrors >= 5) {
-          // 连续异常自动重建识别器（绝不永久卡死）
-          try { handLandmarker.close(); } catch (_) {}
-          handLandmarker = null;
+          // 连续异常自动重建顶层单例识别器（绝不永久卡死）
+          engineReady = false;
           consecutiveErrors = 0;
-          loadHandModelAsync();
+          loadHandModelAsync(true);
         }
         return;
       }
@@ -716,6 +656,10 @@
     }
 
     function cleanupCamera() {
+      if (unsubProgress) {
+        try { unsubProgress(); } catch (_) {}
+        unsubProgress = null;
+      }
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
@@ -724,10 +668,7 @@
         try { cameraStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
         cameraStream = null;
       }
-      if (handLandmarker) {
-        try { handLandmarker.close(); } catch (_) {}
-        handLandmarker = null;
-      }
+      // 注意：绝不销毁顶层共享单例 HandLandmarker，确保切标签/重进页面 0.05s 秒开！
     }
     window.addEventListener('pagehide', cleanupCamera);
     window.addEventListener('beforeunload', cleanupCamera);

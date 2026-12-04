@@ -143,6 +143,7 @@ class ApiWsClient {
     required Uint8List fileBytes,
     required String fileName,
     Map<String, String>? fields,
+    Duration timeout = const Duration(seconds: 45),
   }) async {
     if (isStandaloneCloud) {
       return StandaloneCloudEngine.instance.handlePost(path, fields ?? const {});
@@ -153,8 +154,8 @@ class ApiWsClient {
     }
     req.files.add(http.MultipartFile.fromBytes(fieldName, fileBytes, filename: fileName));
 
-    final streamed = await req.send();
-    final bytes = await streamed.stream.toBytes();
+    final streamed = await req.send().timeout(timeout);
+    final bytes = await streamed.stream.toBytes().timeout(timeout);
     final decoded = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
     if (streamed.statusCode >= 400) {
       throw ApiException(streamed.statusCode, _extractDetail(decoded));

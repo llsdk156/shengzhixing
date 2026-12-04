@@ -112,6 +112,8 @@ def precompress_web_build() -> None:
         WEB_BUILD / "canvaskit" / "chromium" / "canvaskit.js",
         WEB_BUILD / "assets" / "assets" / "fonts" / "NotoSansSC.ttf",
         WEB_BUILD / "assets" / "fonts" / "MaterialIcons-Regular.otf",
+        WEB_BUILD / "mediapipe" / "hand_engine_host.js",
+        WEB_BUILD / "mediapipe" / "camera_hand_tracker.html",
         WEB_BUILD / "mediapipe" / "vision_bundle.mjs",
         WEB_BUILD / "mediapipe" / "wasm" / "vision_wasm_internal.wasm",
         WEB_BUILD / "mediapipe" / "wasm" / "vision_wasm_internal.js",
@@ -148,7 +150,7 @@ def precompress_web_build() -> None:
 
 
 def pack_web_hotpatch() -> None:
-    """打包仅含最新加速前端核心文件 + ecs_dual_server.py 的极小热更新包（不含未变动的 72MB three_stage 模型，下载仅 ~12MB！）"""
+    """打包 V1.1 完整热更新包：含最新加速前端 + 全部升级后端服务 + 378 词极速微片段 (clips_v9_fast) + 重训 Conformer 权重！"""
     t0 = time.perf_counter()
     PATCH_TAR.parent.mkdir(parents=True, exist_ok=True)
     cnt = 0
@@ -156,12 +158,55 @@ def pack_web_hotpatch() -> None:
         for src, arc in (
             (ROOT / "backend" / "deploy" / "ecs_dual_server.py", "deploy/ecs_dual_server.py"),
             (ROOT / "backend" / "deploy" / "shengzhixing.service", "deploy/shengzhixing.service"),
+            (ROOT / "backend" / "app" / "main.py", "backend/app/main.py"),
             (ROOT / "backend" / "app" / "services" / "asr_service.py", "backend/app/services/asr_service.py"),
             (ROOT / "backend" / "app" / "services" / "slr_context_engine.py", "backend/app/services/slr_context_engine.py"),
             (ROOT / "backend" / "app" / "services" / "learn_analyzer.py", "backend/app/services/learn_analyzer.py"),
+            (ROOT / "backend" / "app" / "services" / "vision_hand_extractor.py", "backend/app/services/vision_hand_extractor.py"),
+            (ROOT / "backend" / "app" / "services" / "speech_and_gloss.py", "backend/app/services/speech_and_gloss.py"),
+            (ROOT / "backend" / "app" / "services" / "digital_human_synthesizer.py", "backend/app/services/digital_human_synthesizer.py"),
+            (ROOT / "backend" / "data" / "ai_anchor_clips" / "index.json", "backend/data/ai_anchor_clips/index.json"),
+            (ROOT / "backend" / "data" / "ai_anchor_clips" / "index_v4_navy.json", "backend/data/ai_anchor_clips/index_v4_navy.json"),
+            (ROOT / "backend" / "data" / "ai_anchor_poses_v2" / "pose_index.json", "backend/data/ai_anchor_poses_v2/pose_index.json"),
+            (ROOT / "backend" / "ml" / "checkpoints" / "csl_conformer.pt", "backend/ml/checkpoints/csl_conformer.pt"),
+            (ROOT / "backend" / "ml" / "checkpoints" / "csl_328_prototypes.npz", "backend/ml/checkpoints/csl_328_prototypes.npz"),
         ):
-            tar.add(src, arcname=arc)
-            cnt += 1
+            if src.is_file():
+                tar.add(src, arcname=arc)
+                cnt += 1
+
+        fast_dir = ROOT / "backend" / "data" / "ai_anchor_clips" / "clips_v9_fast"
+        if fast_dir.is_dir():
+            for fp in sorted(fast_dir.iterdir()):
+                if fp.is_file() and fp.suffix.lower() in (".mp4", ".json"):
+                    tar.add(fp, arcname=f"backend/data/ai_anchor_clips/clips_v9_fast/{fp.name}")
+                    cnt += 1
+
+        hd_dir = ROOT / "backend" / "data" / "ai_anchor_clips" / "clips_v4_navy_hd"
+        if hd_dir.is_dir():
+            # 仅打包本轮已精修或新增的高清原片（全量可用 --full-hd），让热更包体积紧凑、ECS 10 秒拉完！
+            full_hd = "--full-hd" in sys.argv
+            delta_stems: set[str] = set()
+            if not full_hd:
+                prog_path = pathlib.Path(
+                    r"C:\Users\15288\.gemini\antigravity\brain\d4e396be-cdb7-4144-8516-474f022ffd3d\scratch\peak_v11_progress.json"
+                )
+                idx_path = ROOT / "backend" / "data" / "ai_anchor_clips" / "index.json"
+                try:
+                    import json as _json
+                    prog = _json.loads(prog_path.read_text(encoding="utf-8")) if prog_path.is_file() else {}
+                    changed_words = set(prog.get("upgrade_done", [])) | set(prog.get("new_done", []))
+                    idx_words = (_json.loads(idx_path.read_text(encoding="utf-8")).get("words") or {}) if idx_path.is_file() else {}
+                    for w in changed_words:
+                        rel_f = (idx_words.get(w) or {}).get("file", "")
+                        if rel_f:
+                            delta_stems.add(pathlib.Path(rel_f).stem)
+                except Exception:
+                    pass
+            for mp4 in sorted(hd_dir.glob("*.mp4")):
+                if full_hd or mp4.stem in delta_stems or mp4.stem.startswith("exp2__"):
+                    tar.add(mp4, arcname=f"backend/data/ai_anchor_clips/clips_v4_navy_hd/{mp4.name}")
+                    cnt += 1
 
         for p in sorted(WEB_BUILD.rglob("*")):
             if not p.is_file():

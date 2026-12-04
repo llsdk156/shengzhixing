@@ -391,6 +391,13 @@ def test_real_upload_image_and_video_cv_extraction():
     assert d_img["source_mode"] == "real_rtmpose_hand5"
     assert d_img["extracted_hands"] >= 1
     assert "correction_tip" in d_img
+    assert 0 <= d_img["score"] <= 100
+    assert d_img["grade"] in {"优秀", "良好", "需调整"}
+    assert len(d_img["finger_details"]) == 5
+    # 严禁向用户泄露原始英文手指名
+    assert d_img["deviation_finger"] not in {"thumb", "index", "middle", "ring", "pinky"}
+    assert d_img["annotated_image_b64"].startswith("data:image/jpeg;base64,")
+    assert len(d_img["annotated_image_b64"]) > 2000
 
     # 对真实生成的 V4.3 成片跑端到端视频上传识别
     v4_dir = root / "data" / "ai_anchor_clips" / "clips_v4_navy_hd"
@@ -404,3 +411,8 @@ def test_real_upload_image_and_video_cv_extraction():
         d_vid = r_vid.json()
         assert d_vid["source_mode"] == "real_rtmpose_conformer_328"
         assert len(d_vid["segments"]) >= 1
+        assert d_vid["hand_coverage_pct"] > 0
+        assert d_vid["smoothness_score"] >= 45
+        assert "overall_feedback" in d_vid and "328" not in d_vid["overall_feedback"]
+        assert d_vid["segments"][0]["keyframe_b64"].startswith("data:image/jpeg;base64,")
+        assert len(d_vid["segments"][0]["keyframe_b64"]) > 1500

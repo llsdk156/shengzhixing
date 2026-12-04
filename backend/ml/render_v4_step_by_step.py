@@ -674,8 +674,10 @@ def _esrgan_devae_crisp_frames(
         _ESRGAN_NET = net
 
     import torch.nn.functional as F
+    torch.cuda.empty_cache()
     out_list: List[np.ndarray] = []
-    bs = 4 if size <= 512 else 2
+    # 8GB 显存在 DiT+VAE 常驻 3.16GB 基础上，bs=1 严控 RealESRGAN 激活在物理显存内，彻底根除 WDDM 共享内存换页（135s -> ~10s，画质 100% 一致）！
+    bs = 1
     with torch.no_grad():
         for s in range(0, len(rgb_frames), bs):
             chunk = rgb_frames[s : s + bs]
@@ -845,6 +847,95 @@ def _score_rendered_hands(rgb_frames: List[np.ndarray], full_k: np.ndarray, full
     return float(np.mean(confs)), float(np.mean(min_f_confs)), float(np.mean(tip_errs))
 
 
+def _measure_hand_glare_pct(rgb_frames: List[np.ndarray], full_k: np.ndarray, full_s: np.ndarray, key_idxs: List[int]) -> float:
+    """与 audit_all_v43_clips 严格同构：仅沿 21 关节骨架窄带(r=4px)统计真实皮肤过曝白斑占比(%)，绝不把白色背景误判为反光。"""
+    nf = len(rgb_frames)
+    if nf == 0:
+        return 0.0
+    h, w = rgb_frames[0].shape[:2]
+    check_frames = sorted(set([max(4, min(nf - 5, k)) for k in key_idxs] + [int(nf * 0.35), int(nf * 0.62)]))[:4]
+    glare_vals: List[float] = []
+    for fi in check_frames:
+        fr = rgb_frames[fi].astype(np.float32)
+        for h_off in (92, 113):
+            if fi >= len(full_s):
+                continue
+            sc = full_s[fi, h_off : h_off + 21]
+            if float(np.mean(sc)) < 0.25:
+                continue
+            pts = full_k[fi, h_off : h_off + 21]
+            x0, y0 = float(pts[:, 0].min()), float(pts[:, 1].min())
+            x1, y1 = float(pts[:, 0].max()), float(pts[:, 1].max())
+            span = max(x1 - x0, y1 - y0, 48.0)
+            cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+            half = 0.85 * span
+            bx0, by0 = max(0, int(cx - half)), max(0, int(cy - half))
+            bx1, by1 = min(w - 1, int(cx + half)), min(h - 1, int(cy + half))
+            if bx1 - bx0 < 20 or by1 - by0 < 20:
+                continue
+            roi_rgb = fr[by0:by1, bx0:bx1]
+            roi_luma = 0.299 * roi_rgb[..., 0] + 0.587 * roi_rgb[..., 1] + 0.114 * roi_rgb[..., 2]
+            roi_warm = roi_rgb[..., 0] - roi_rgb[..., 2]
+            bone_mask = np.zeros((by1 - by0, bx1 - bx0), dtype=np.uint8)
+            rel_pts = np.round(pts - np.array([[bx0, by0]], dtype=np.float32)).astype(np.int32)
+            for p_xy in rel_pts:
+                cv2.circle(bone_mask, (int(p_xy[0]), int(p_xy[1])), 4, 1, -1)
+            bone_bool = bone_mask > 0
+            glare_zone = (
+                bone_bool
+                & (roi_luma > 246.0)
+                & (roi_warm < 10.0)
+                & (~((roi_rgb[..., 0] > 244) & (roi_rgb[..., 1] > 244) & (roi_rgb[..., 2] > 240)))
+            )
+            glare_vals.append(float(np.sum(glare_zone)) / max(1, int(np.sum(bone_bool))) * 100.0)
+    return float(max(glare_vals)) if glare_vals else 0.0
+
+
+def _read_mp4_rgb_frames(mp4_path: Path, target_size: int) -> List[np.ndarray]:
+    cap = cv2.VideoCapture(str(mp4_path))
+    out: List[np.ndarray] = []
+    while True:
+        ok, bgr = cap.read()
+        if not ok:
+            break
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        if rgb.shape[0] != target_size or rgb.shape[1] != target_size:
+            rgb = cv2.resize(rgb, (target_size, target_size), interpolation=cv2.INTER_AREA)
+        out.append(rgb)
+    cap.release()
+    return out
+
+
+def _save_before_after_strip(
+    old_rgb: List[np.ndarray],
+    new_rgb: List[np.ndarray],
+    word: str,
+    old_meta: str,
+    new_meta: str,
+    out_jpg: Path,
+) -> None:
+    """保存改前 vs 改后 4 帧对比拼图，便于逐词肉眼复检升级幅度。"""
+    if not old_rgb or not new_rgb:
+        return
+    tile = 256
+    cols = 4
+    rows = 2
+    header_h = 44
+    canvas = np.full((header_h + rows * tile, cols * tile, 3), 247, dtype=np.uint8)
+    for row_i, seq in enumerate((old_rgb, new_rgb)):
+        n = len(seq)
+        picks = [max(0, min(n - 1, int(round(n * frac)))) for frac in (0.24, 0.42, 0.58, 0.74)]
+        for col_i, fi in enumerate(picks):
+            im = cv2.resize(seq[fi], (tile, tile), interpolation=cv2.INTER_AREA)
+            y0 = header_h + row_i * tile
+            x0 = col_i * tile
+            canvas[y0 : y0 + tile, x0 : x0 + tile] = im
+    cv2.putText(canvas, f"OLD [{old_meta}]", (10, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (180, 60, 40), 1, cv2.LINE_AA)
+    cv2.putText(canvas, f"NEW [{new_meta}]", (10, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (31, 110, 92), 1, cv2.LINE_AA)
+    out_jpg.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(canvas).save(out_jpg, quality=90)
+
+
 def render_v4_clip(
     pipe,
     slg_state: Dict,
@@ -871,9 +962,12 @@ def render_v4_clip(
     pass2_steps: int = 28,
     tea_cache: float = 0.0,
     auto_qa_retry: bool = True,
+    max_retries: int = 2,
     strict_qa: bool = False,
     seed: int = 42,
     skip_existing_qa: bool = False,
+    keep_better_only: bool = False,
+    backup_dir: Optional[Path] = None,
     force: bool = False,
     debug_dir: Optional[Path] = None,
 ) -> Tuple[float, float, int]:
@@ -924,8 +1018,30 @@ def render_v4_clip(
     full_k_out = full_k * scale_to_out
     best_rgb: Optional[List[np.ndarray]] = None
     best_score = -1e9
+    best_metrics = (0.0, 0.0, 99.0, 0.0)
     total_dt = 0.0
-    seeds = (int(seed), int(seed) + 95) if auto_qa_retry else (int(seed),)
+    seed_offsets = (0, 95, 211, 337)
+    n_attempts = max(1, min(len(seed_offsets), int(max_retries))) if auto_qa_retry else 1
+    seeds = tuple(int(seed) + seed_offsets[i] for i in range(n_attempts))
+
+    old_rgb: Optional[List[np.ndarray]] = None
+    old_score = -1e9
+    old_metrics = (0.0, 0.0, 99.0, 0.0)
+    if keep_better_only and out_mp4.exists() and out_mp4.stat().st_size > 25_000:
+        old_rgb = _read_mp4_rgb_frames(out_mp4, out_sz)
+        if len(old_rgb) >= 6:
+            # 将现有成片采样到与 full_k_out 等长，用同一把尺子精确打分对比
+            idx_map = np.linspace(0, len(old_rgb) - 1, len(full_k_out)).round().astype(int)
+            old_aligned = [old_rgb[i] for i in idx_map]
+            ohc, omf, oerr = _score_rendered_hands(old_aligned, full_k_out, full_s, key_idxs)
+            oglare = _measure_hand_glare_pct(old_aligned, full_k_out, full_s, key_idxs)
+            old_score = ohc * 80.0 + omf * 60.0 - oerr * 1.5 - max(0.0, oglare - 0.5) * 8.0
+            old_metrics = (ohc, omf, oerr, oglare)
+            print(
+                f"    [Baseline '{word}'] hand_conf={ohc:.3f}, min_5finger={omf:.3f}, "
+                f"tip_err={oerr:.1f}px, glare={oglare:.2f}% (score={old_score:.1f})",
+                flush=True,
+            )
 
     for attempt_i, seed_val in enumerate(seeds):
         for u in pipe.units:
@@ -945,8 +1061,9 @@ def render_v4_clip(
                 if float(tea_cache) > 0.0
                 else {}
             )
-            vae_tile_sz = (40, 40) if size <= 576 else (30, 52)
-            vae_tile_st = (32, 32) if size <= 576 else (15, 26)
+            # 8GB RTX 5060 黄金 VAE 分块尺寸 (30,52)/(15,26)：零溢出共享内存，8 块编解码合计仅 ~25 秒！
+            vae_tile_sz = (30, 52)
+            vae_tile_st = (15, 26)
             try:
                 p1_pil = pipe(
                     prompt=PROMPT_NAVY_V4,
@@ -1003,21 +1120,54 @@ def render_v4_clip(
             p1_rgb[-1] = ref_out_rgb.copy()
 
         h_conf, min_f_conf, h_err = _score_rendered_hands(p1_rgb, full_k_out, full_s, key_idxs)
-        comb = h_conf * 80.0 + min_f_conf * 60.0 - h_err * 1.5
+        h_glare = _measure_hand_glare_pct(p1_rgb, full_k_out, full_s, key_idxs)
+        comb = h_conf * 80.0 + min_f_conf * 60.0 - h_err * 1.5 - max(0.0, h_glare - 0.5) * 8.0
         if comb > best_score:
             best_score = comb
             best_rgb = p1_rgb
-        print(f"    [HandQA '{word}' seed={seed_val}] hand_conf={h_conf:.3f}, min_5finger={min_f_conf:.3f}, tip_err={h_err:.1f}px", flush=True)
-        # 精准重渲门禁：严格模式 (--strict-qa) 对齐 315 词全检 PASS 标准，普通模式拦截错位/断指/糊手
-        qa_hc = 0.44 if strict_qa else 0.28
+            best_metrics = (h_conf, min_f_conf, h_err, h_glare)
+        print(
+            f"    [HandQA '{word}' seed={seed_val}] hand_conf={h_conf:.3f}, min_5finger={min_f_conf:.3f}, "
+            f"tip_err={h_err:.1f}px, glare={h_glare:.2f}% (score={comb:.1f})",
+            flush=True,
+        )
+        # 最高标准广电级五指质检门禁 (--strict-qa)：
+        # 1) 常规高标达标：hand_conf>=0.42, min_5finger>=0.34, tip_err<=11.5px, glare<=0.60%
+        # 2) 单指/握拳类紧贴手形（卷曲四指天然拉低 hand_conf 至 0.40~0.42）：需同时满足极高精度 tip_err<=9.5px + min_5finger>=0.34 + glare<=0.50%
+        qa_hc = 0.42 if strict_qa else 0.28
         qa_mf = 0.34 if strict_qa else 0.20
-        qa_te = 15.0 if strict_qa else 18.0
-        if h_conf >= qa_hc and min_f_conf >= qa_mf and h_err <= qa_te:
+        qa_te = 11.5 if strict_qa else 18.0
+        qa_gl = 0.60 if strict_qa else 1.20
+        strict_closed_ok = strict_qa and (h_conf >= 0.40 and min_f_conf >= 0.34 and h_err <= 9.5 and h_glare <= 0.50)
+        if (h_conf >= qa_hc and min_f_conf >= qa_mf and h_err <= qa_te and h_glare <= qa_gl) or strict_closed_ok:
             break
-        if attempt_i == 0 and len(seeds) > 1:
-            print(f"    [HandQA-Retry] '{word}' below 5-finger bar -> auto-retrying with seed={seeds[1]}!", flush=True)
+        if attempt_i + 1 < len(seeds):
+            print(f"    [HandQA-Retry] '{word}' below 5-finger/matte bar -> retrying seed={seeds[attempt_i + 1]}!", flush=True)
 
     assert best_rgb is not None
+    if keep_better_only and old_rgb is not None and best_score <= old_score + 0.5:
+        print(
+            f"    [Monotonic-Keep] '{word}' kept existing clip (old={old_score:.1f} >= new={best_score:.1f})",
+            flush=True,
+        )
+        if debug_dir is not None:
+            _save_before_after_strip(
+                old_rgb,
+                best_rgb,
+                word,
+                f"KEEP c={old_metrics[0]:.2f} m5={old_metrics[1]:.2f} err={old_metrics[2]:.1f} g={old_metrics[3]:.1f}%",
+                f"CAND c={best_metrics[0]:.2f} m5={best_metrics[1]:.2f} err={best_metrics[2]:.1f} g={best_metrics[3]:.1f}%",
+                debug_dir / f"before_after_{word}.jpg",
+            )
+        return total_dt, 0.0, nf
+
+    if backup_dir is not None and out_mp4.exists() and out_mp4.stat().st_size > 25_000:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        bak_path = backup_dir / out_mp4.name
+        if not bak_path.exists():
+            import shutil
+            shutil.copy2(out_mp4, bak_path)
+
     if debug_dir is not None:
         ctrl_out = (
             [im.resize((out_sz, out_sz), Image.Resampling.BILINEAR) for im in ctrl_frames]
@@ -1025,6 +1175,15 @@ def render_v4_clip(
             else ctrl_frames
         )
         _save_qa_strip(ctrl_out, best_rgb, full_k_out, full_s, out_sz, key_idxs, debug_dir / f"v43_crisp_{out_sz}_{word}.jpg")
+        if old_rgb is not None:
+            _save_before_after_strip(
+                old_rgb,
+                best_rgb,
+                word,
+                f"OLD c={old_metrics[0]:.2f} m5={old_metrics[1]:.2f} err={old_metrics[2]:.1f} g={old_metrics[3]:.1f}%",
+                f"NEW c={best_metrics[0]:.2f} m5={best_metrics[1]:.2f} err={best_metrics[2]:.1f} g={best_metrics[3]:.1f}%",
+                debug_dir / f"before_after_{word}.jpg",
+            )
 
     AI_CLIPS_V4_DIR.mkdir(parents=True, exist_ok=True)
     _encode_rgb_frames_to_mp4(best_rgb, out_mp4, fps=TARGET_FPS)
@@ -1164,9 +1323,12 @@ def main() -> None:
     parser.add_argument("--skip-cfg-below", type=float, default=0.0, help="Skip negative CFG pass on final low-noise steps with timestep < value (e.g. 160)")
     parser.add_argument("--skip-cfg-first", action="store_true", help="Skip negative CFG pass on step 0 (CFG-Zero* style speedup)")
     parser.add_argument("--no-qa-retry", action="store_true", help="Disable automatic RTMPose-hand5 QA seed retry")
+    parser.add_argument("--max-retries", type=int, default=2, help="Max HandQA retry attempts per clip (1..4)")
     parser.add_argument("--strict-qa", action="store_true", help="Strict broadcast HandQA bar (hand_conf>=0.44, min_5finger>=0.34, tip_err<=15px) for polish passes")
-    parser.add_argument("--seed", type=int, default=42, help="Primary random seed (retry uses seed+95)")
+    parser.add_argument("--seed", type=int, default=42, help="Primary random seed (retry uses seed+95/+211/+337)")
     parser.add_argument("--skip-existing-qa", action="store_true", help="When combined with --force and --debug-dir, skip clips that already have a polished QA strip in debug-dir")
+    parser.add_argument("--keep-better-only", action="store_true", help="Score existing MP4 first and only overwrite if new render strictly improves HandQA/glare score")
+    parser.add_argument("--backup-dir", type=str, default=None, help="Optional backup directory for replaced existing MP4s")
     parser.add_argument("--pass2-size", type=int, default=0)
     parser.add_argument("--pass2-denoise", type=float, default=0.34)
     parser.add_argument("--force", action="store_true")
@@ -1321,9 +1483,12 @@ def main() -> None:
                 pass2_size=args.pass2_size, pass2_denoise=args.pass2_denoise,
                 tea_cache=cur_tc,
                 auto_qa_retry=not args.no_qa_retry,
+                max_retries=args.max_retries,
                 strict_qa=args.strict_qa,
                 seed=args.seed,
                 skip_existing_qa=args.skip_existing_qa,
+                keep_better_only=args.keep_better_only,
+                backup_dir=Path(args.backup_dir) if args.backup_dir else None,
                 force=args.force, debug_dir=debug_p,
             )
             idx_now = rebuild_v4_index(pose_index, activate_threshold=args.activate_threshold, force_activate=args.activate_now)

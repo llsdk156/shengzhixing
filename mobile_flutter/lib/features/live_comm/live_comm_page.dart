@@ -102,14 +102,10 @@ class _LiveCommPageState extends State<LiveCommPage> {
 
   void _onDhPlaybackDone() {
     if (!mounted) return;
-    // 若待播队列里有新收到的句子，当前句完整比划完毕后自动停顿 320ms 再播放下一句（严守一句一句来）
+    // 若待播队列里有新收到的句子，直接保持末帧平滑衔接下一句（绝不先清空闪回待机！）
     if (_pendingHearingQueue.isNotEmpty) {
       _nextSentenceTimer?.cancel();
-      setState(() {
-        _activeClipQueue = const [];
-        _activeGlossIdx = -1;
-      });
-      _nextSentenceTimer = Timer(const Duration(milliseconds: 320), () {
+      _nextSentenceTimer = Timer(const Duration(milliseconds: 140), () {
         if (!mounted) return;
         _playNextQueuedSentence();
       });
