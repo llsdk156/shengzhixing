@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 声之形 · 在线热更新脚本（升级前端逐句排队播放 + 抗噪队列 VAD + 阿里通义 SenseVoiceSmall 高精度中文语音识别）
+# 声之形 · 在线热更新脚本（v1.0.6：手势引擎秒开 + 词间零空白连贯播报 + 视频图片骨骼诊断升级 + 首批41词精修）
 # 严格承诺：只更新 /opt/shengzhixing 并重启 shengzhixing 服务，绝不触碰原有 80 端口项目！
 set -euo pipefail
 
 APP_DIR="/opt/shengzhixing"
 REPO="${SZX_GITHUB_REPO:-llsdk156/shengzhixing}"
-TAG="${SZX_RELEASE_TAG:-v1.0.5}"
+TAG="${SZX_RELEASE_TAG:-v1.0.6}"
 ASSET="shengzhixing_web_patch.tar.gz"
 RAW_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
 TMP_TAR="/tmp/${ASSET}"
@@ -21,13 +21,13 @@ if [ ! -d "$APP_DIR/backend" ]; then
 fi
 
 echo "============================================================"
-echo " 声之形 · v1.0.5 极速热更新（纯中文Paraformer+SileroVAD + 手势引擎国内CDN秒开防卡死）"
+echo " 声之形 · ${TAG} 极速热更新（手势模型秒开 + 词间零空白连贯播报 + 诊断升级）"
 echo " 承诺：只更新 /opt/shengzhixing，绝不触碰原有 80 端口项目！"
 echo "============================================================"
 
 CANDIDATES=(
+  "https://gh-proxy.org/${RAW_URL}"
   "https://gh-proxy.com/${RAW_URL}"
-  "https://hk.gh-proxy.com/${RAW_URL}"
   "${RAW_URL}"
 )
 
@@ -52,8 +52,12 @@ fi
 tar -xzf "$TMP_TAR" -C "$APP_DIR"
 rm -f "$TMP_TAR"
 
-echo "[2/4] 安装 sherpa-onnx 高精度中文语音引擎（纯 CPU，~12MB）..."
-"$APP_DIR/venv/bin/pip" install "sherpa-onnx>=1.10.0" -i https://pypi.tuna.tsinghua.edu.cn/simple -q
+echo "[2/4] 检查 sherpa-onnx 高精度中文语音引擎..."
+if ! "$APP_DIR/venv/bin/python" -c "import sherpa_onnx" >/dev/null 2>&1; then
+  "$APP_DIR/venv/bin/pip" install "sherpa-onnx>=1.10.0" -i https://pypi.tuna.tsinghua.edu.cn/simple -q
+else
+  echo "      sherpa-onnx 已安装，跳过。"
+fi
 
 echo "[3/4] 预下载阿里达摩院纯中文 Paraformer-zh int8 + Silero 神经降噪 VAD（~224MB，仅首次下载）..."
 "$APP_DIR/venv/bin/python" -c "import sys; sys.path.insert(0, '$APP_DIR/backend'); from app.services.asr_service import local_asr_service; ok = local_asr_service.ensure_paraformer_files(True); print('      Paraformer-zh + SileroVAD 模型就绪:', ok)"
